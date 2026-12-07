@@ -1,3 +1,4 @@
+import threading
 import uuid
 from unittest.mock import patch
 
@@ -5,10 +6,14 @@ import pytest
 import requests
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
+from django.db import transaction
 from django.utils import timezone
 
 from community_base.jobs.backends import get_backend
+from community_base.jobs.backends import relay as relay_backend
+from community_base.jobs.dispatch import dispatch_after_commit
 from community_base.jobs.models import JobIntent
+from community_base.jobs.operations import run_due
 from community_base.jobs.registry import JobContext, JobPayload, register_handler, schedule
 from community_base.jobs.relay import RelayError, configured_client
 from community_base.jobs.relay_scheduling import sync_relay_schedules
@@ -250,3 +255,177 @@ def test_fake_relay_webhook_lifecycle_reaches_succeeded(relay_settings, client, 
     assert response.status_code == 200
     assert intent.status == JobIntent.Status.SUCCEEDED
     assert transport.tasks[task_id]["status"] == "succeeded"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_relay_on_commit_submit_runs_off_request_thread(relay_settings):
+    started = threading.Event()
+    release = threading.Event()
+    thread_ids: list[int] = []
+    inner = FakeRelay()
+
+    class BlockingTransport:
+        def request(self, method: str, url: str, **kwargs):
+            thread_ids.append(threading.get_ident())
+            started.set()
+            assert release.wait(timeout=5), "background submit was not released in time"
+            return inner.request(method, url, **kwargs)
+
+    relay_client = configured_client(transport=BlockingTransport())
+    main_thread_id = threading.get_ident()
+    try:
+        with patch(
+            "community_base.jobs.backends.relay.configured_client",
+            return_value=relay_client,
+        ):
+            with transaction.atomic():
+                intent, created = dispatch_after_commit(
+                    "system.noop",
+                    f"async-submit-{uuid.uuid4().hex}",
+                    {},
+                )
+            # Transaction commit returns immediately without waiting for Relay HTTP.
+            assert created
+            assert started.wait(timeout=5)
+            intent.refresh_from_db()
+            assert intent.status == JobIntent.Status.PENDING
+            release.set()
+            relay_backend.wait_for_async_submits(timeout=5)
+    finally:
+        release.set()
+        relay_backend.reset_async_submitter(wait=True)
+
+    assert len(thread_ids) == 1
+    assert thread_ids[0] != main_thread_id
+    intent.refresh_from_db()
+    assert intent.status == JobIntent.Status.SUBMITTED
+    assert intent.external_id in inner.tasks
+
+
+@pytest.mark.django_db(transaction=True)
+def test_relay_async_submit_failure_logs_loudly_and_preserves_durable_retry(relay_settings):
+    failing_transport = FakeRelay(error=requests.Timeout("secret-canary"))
+    failing_client = configured_client(transport=failing_transport)
+    try:
+        with (
+            patch(
+                "community_base.jobs.backends.relay.configured_client",
+                return_value=failing_client,
+            ),
+            patch("community_base.jobs.backends.relay.logger.warning") as warning,
+        ):
+            with transaction.atomic():
+                intent, _ = dispatch_after_commit(
+                    "system.noop",
+                    f"async-failure-{uuid.uuid4().hex}",
+                    {},
+                )
+            relay_backend.wait_for_async_submits(timeout=5)
+    finally:
+        relay_backend.reset_async_submitter(wait=True)
+
+    warning.assert_called_once()
+    assert warning.call_args.args == ("durable_job_submit_failed",)
+    assert warning.call_args.kwargs["extra"]["job_intent_id"] == str(intent.id)
+    assert warning.call_args.kwargs["extra"]["error_code"] == "relay_unavailable"
+    assert warning.call_args.kwargs["extra"]["retryable"] is True
+    assert "secret-canary" not in repr(warning.call_args_list)
+
+    intent.refresh_from_db()
+    assert intent.status == JobIntent.Status.PENDING
+    assert intent.external_id == ""
+
+    # Durable retry via jobs_run_due picks up the PENDING intent and submits it.
+    healthy_transport = FakeRelay()
+    healthy_client = configured_client(transport=healthy_transport)
+    with patch(
+        "community_base.jobs.backends.relay.configured_client",
+        return_value=healthy_client,
+    ):
+        found, submitted = run_due()
+
+    assert found == 1
+    assert submitted == 1
+    intent.refresh_from_db()
+    assert intent.status == JobIntent.Status.SUBMITTED
+    assert intent.external_id in healthy_transport.tasks
+
+
+@pytest.mark.django_db(transaction=True)
+def test_relay_async_submit_backpressure_logs_loudly_and_falls_back_to_durable_retry(
+    relay_settings,
+):
+    zero_sem = threading.BoundedSemaphore(1)
+    zero_sem.acquire()
+    executor = relay_backend._get_executor()[0]
+    try:
+        with (
+            patch(
+                "community_base.jobs.backends.relay._get_executor",
+                return_value=(executor, zero_sem),
+            ),
+            patch("community_base.jobs.backends.relay.logger.warning") as warning,
+        ):
+            with transaction.atomic():
+                intent, _ = dispatch_after_commit(
+                    "system.noop",
+                    f"async-backpressure-{uuid.uuid4().hex}",
+                    {},
+                )
+    finally:
+        zero_sem.release()
+        relay_backend.reset_async_submitter(wait=True)
+
+    warning.assert_called_once_with(
+        "durable_job_submit_queue_full",
+        extra={"job_intent_id": str(intent.id)},
+    )
+    intent.refresh_from_db()
+    assert intent.status == JobIntent.Status.PENDING
+    assert intent.external_id == ""
+
+    healthy_transport = FakeRelay()
+    healthy_client = configured_client(transport=healthy_transport)
+    with patch(
+        "community_base.jobs.backends.relay.configured_client",
+        return_value=healthy_client,
+    ):
+        found, submitted = run_due()
+
+    assert found == 1
+    assert submitted == 1
+    intent.refresh_from_db()
+    assert intent.status == JobIntent.Status.SUBMITTED
+    assert intent.external_id in healthy_transport.tasks
+
+
+@pytest.mark.django_db(transaction=True)
+def test_relay_submit_async_can_be_disabled_via_setting(relay_settings):
+    relay_settings.COMMUNITY_BASE = {
+        **relay_settings.COMMUNITY_BASE,
+        "RELAY_SUBMIT_ASYNC": False,
+    }
+    thread_ids: list[int] = []
+    inner = FakeRelay()
+
+    class RecordingTransport:
+        def request(self, method: str, url: str, **kwargs):
+            thread_ids.append(threading.get_ident())
+            return inner.request(method, url, **kwargs)
+
+    relay_client = configured_client(transport=RecordingTransport())
+    with patch(
+        "community_base.jobs.backends.relay.configured_client",
+        return_value=relay_client,
+    ):
+        with transaction.atomic():
+            intent, _ = dispatch_after_commit(
+                "system.noop",
+                f"sync-override-{uuid.uuid4().hex}",
+                {},
+            )
+
+    assert thread_ids == [threading.get_ident()]
+    intent.refresh_from_db()
+    assert intent.status == JobIntent.Status.SUBMITTED
+    assert intent.external_id in inner.tasks

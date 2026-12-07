@@ -10,10 +10,10 @@ from community_base.kernel.conf import get
 from community_base.kernel.relay import (
     DEFAULT_TIMEOUT_SECONDS,
     RETRYABLE_HTTP_STATUSES,
-    RequestsTransport,
     Transport,
     _absolute_http_url,
     _json_object,
+    default_transport,
 )
 
 SUBSCRIPTION_STATUSES = frozenset({"pending", "subscribed", "unsubscribed"})
@@ -125,7 +125,7 @@ class RelayContactsClient:
             raise ImproperlyConfigured("Relay timeout must be between 1 and 60 seconds")
         self.api_key = api_key
         self.client = client.strip()
-        self.transport = transport or RequestsTransport()
+        self.transport = transport if transport is not None else default_transport()
         self.timeout_seconds = timeout_seconds
 
     def upsert_contact(

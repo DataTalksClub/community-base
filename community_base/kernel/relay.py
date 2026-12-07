@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import os
+import threading
 from collections.abc import Callable
+from http.cookiejar import DefaultCookiePolicy
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import requests
 from django.core.exceptions import ImproperlyConfigured
+from requests.adapters import HTTPAdapter
 
 DEFAULT_TIMEOUT_SECONDS = 15
+DEFAULT_POOL_CONNECTIONS = 10
+DEFAULT_POOL_MAXSIZE = 20
 RETRYABLE_HTTP_STATUSES = frozenset({408, 425, 429})
 
 
@@ -16,11 +22,59 @@ class Transport(Protocol):
 
 
 class RequestsTransport:
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        pool_connections: int = DEFAULT_POOL_CONNECTIONS,
+        pool_maxsize: int = DEFAULT_POOL_MAXSIZE,
+    ):
+        self.pool_connections = pool_connections
+        self.pool_maxsize = pool_maxsize
         self.session = requests.Session()
+        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        adapter = HTTPAdapter(
+            pool_connections=pool_connections,
+            pool_maxsize=pool_maxsize,
+            max_retries=0,
+        )
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
 
     def request(self, method: str, url: str, **kwargs):
         return self.session.request(method, url, **kwargs)
+
+    def close(self) -> None:
+        self.session.close()
+
+
+_DEFAULT_TRANSPORT_LOCK = threading.Lock()
+_DEFAULT_TRANSPORT: RequestsTransport | None = None
+_DEFAULT_TRANSPORT_PID: int | None = None
+
+
+def default_transport() -> RequestsTransport:
+    """Return the process-wide pooled RequestsTransport, recreated after fork."""
+    global _DEFAULT_TRANSPORT, _DEFAULT_TRANSPORT_PID
+    pid = os.getpid()
+    transport = _DEFAULT_TRANSPORT
+    if transport is not None and _DEFAULT_TRANSPORT_PID == pid:
+        return transport
+    with _DEFAULT_TRANSPORT_LOCK:
+        if _DEFAULT_TRANSPORT is None or _DEFAULT_TRANSPORT_PID != pid:
+            _DEFAULT_TRANSPORT = RequestsTransport()
+            _DEFAULT_TRANSPORT_PID = pid
+        return _DEFAULT_TRANSPORT
+
+
+def reset_default_transport() -> None:
+    """Close and clear the cached default transport (for tests and shutdown)."""
+    global _DEFAULT_TRANSPORT, _DEFAULT_TRANSPORT_PID
+    with _DEFAULT_TRANSPORT_LOCK:
+        transport = _DEFAULT_TRANSPORT
+        _DEFAULT_TRANSPORT = None
+        _DEFAULT_TRANSPORT_PID = None
+    if transport is not None:
+        transport.close()
 
 
 class RelayClientBase:
@@ -42,7 +96,7 @@ class RelayClientBase:
         if not 1 <= timeout_seconds <= 60:
             raise ImproperlyConfigured("Relay timeout must be between 1 and 60 seconds")
         self.api_key = api_key
-        self.transport = transport or RequestsTransport()
+        self.transport = transport if transport is not None else default_transport()
         self.timeout_seconds = timeout_seconds
 
     def _timeout_error(self) -> RuntimeError:

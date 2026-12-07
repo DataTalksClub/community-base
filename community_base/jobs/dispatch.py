@@ -78,7 +78,10 @@ def dispatch_after_commit(
 
 def _best_effort_submit(intent_id) -> bool:
     try:
-        get_backend().submit(intent_id)
+        backend = get_backend()
+        if getattr(backend, "SUPPORTS_ASYNC_SUBMIT", False) is True:
+            return bool(backend.submit_async(intent_id))
+        backend.submit(intent_id)
     except Exception:
         logger.warning("durable_job_submit_failed", extra={"job_intent_id": str(intent_id)})
         return False

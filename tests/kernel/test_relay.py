@@ -1,18 +1,27 @@
 from __future__ import annotations
 
+import os
+from unittest.mock import patch
+
 import pytest
 import requests
 from django.core.exceptions import ImproperlyConfigured
+from requests.adapters import HTTPAdapter
 
 from community_base.jobs.relay import RelayClient, RelayError
 from community_base.kernel.relay import (
+    DEFAULT_POOL_CONNECTIONS,
+    DEFAULT_POOL_MAXSIZE,
     DEFAULT_TIMEOUT_SECONDS,
     RETRYABLE_HTTP_STATUSES,
     RelayClientBase,
     RequestsTransport,
+    default_transport,
+    reset_default_transport,
 )
 from community_base.mail.models import EmailDelivery
 from community_base.mail.relay import RelayMailClient, RelayMailError
+from community_base.mail.relay_contacts import RelayContactsClient
 from community_base.testing import FakeRelay, FakeResponse
 
 BASE_URL = "https://relay.example.com"
@@ -178,3 +187,46 @@ def test_malformed_json_response_keep_error_semantics(bad_document):
     mail_client = RelayMailClient(BASE_URL, API_KEY, transport=mail_transport)
     with pytest.raises(RelayMailError, match="^malformed_relay_response$"):
         mail_client.templates()
+
+
+def test_default_transport_pools_https_connections_across_clients():
+    reset_default_transport()
+    try:
+        jobs_client = RelayClient(BASE_URL, API_KEY)
+        mail_client = RelayMailClient(BASE_URL, API_KEY)
+        contacts_client = RelayContactsClient(BASE_URL, API_KEY, "dtc")
+
+        assert jobs_client.transport is mail_client.transport
+        assert jobs_client.transport is contacts_client.transport
+        assert jobs_client.transport is default_transport()
+        assert jobs_client.transport.session is mail_client.transport.session
+
+        https_adapter = jobs_client.transport.session.get_adapter("https://relay.example.com")
+        http_adapter = jobs_client.transport.session.get_adapter("http://relay.example.com")
+        assert isinstance(https_adapter, HTTPAdapter)
+        assert isinstance(http_adapter, HTTPAdapter)
+        assert https_adapter._pool_connections == DEFAULT_POOL_CONNECTIONS
+        assert https_adapter._pool_maxsize == DEFAULT_POOL_MAXSIZE
+        assert https_adapter.max_retries.total == 0
+    finally:
+        reset_default_transport()
+
+
+def test_default_transport_recreates_pool_after_fork():
+    reset_default_transport()
+    try:
+        parent_transport = default_transport()
+        child_pid = os.getpid() + 10000
+        with patch("community_base.kernel.relay.os.getpid", return_value=child_pid):
+            child_transport = default_transport()
+        assert child_transport is not parent_transport
+        assert child_transport.session is not parent_transport.session
+    finally:
+        reset_default_transport()
+
+
+def test_explicit_transport_bypasses_shared_pool():
+    custom = FakeRelay()
+    client = RelayClient(BASE_URL, API_KEY, transport=custom)
+    assert client.transport is custom
+    assert client.transport is not default_transport()

@@ -109,6 +109,7 @@ All keys live inside Django's `COMMUNITY_BASE` dictionary.
 | `SITE_URL` | Public absolute site origin used for Relay callbacks and ingress self-test | `""` |
 | `RELAY_BASE_URL` | Relay API origin | `""` |
 | `RELAY_API_KEY` | Relay bearer credential | `""` |
+| `RELAY_SUBMIT_ASYNC` | Offload best-effort `on_commit` Relay submission off the request thread | `True` |
 | `RELAY_WEBHOOK_SECRET` | Secret that authenticates Relay webhook requests | `""` |
 
 Keep Relay credentials in environment-backed settings. Do not place them in job payloads,

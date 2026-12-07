@@ -105,6 +105,7 @@ DEFAULTS = {
     "ONBOARDING_PLAN_STEP": None,
     "RELAY_API_KEY": "",
     "RELAY_BASE_URL": "",
+    "RELAY_SUBMIT_ASYNC": True,
     "RELAY_WEBHOOK_SECRET": "",
     "SITE_URL": "",
     "STUDIO_TITLE": "Community Studio",

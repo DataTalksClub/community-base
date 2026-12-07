@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.43
+
+- Pool HTTPS/TLS connections across Relay clients via a fork-safe process-wide
+  `RequestsTransport` (`HTTPAdapter` pool, cookie-blocking policy) shared by
+  `RelayClient`, `RelayMailClient`, and `RelayContactsClient`.
+- Offload best-effort `on_commit` Relay webhook submission off the web request
+  thread via a bounded fork-safe background thread pool in
+  `community_base.jobs.backends.relay` (`RELAY_SUBMIT_ASYNC`, default `True`).
+  Failures and queue saturation log `durable_job_submit_failed` /
+  `durable_job_submit_queue_full` loudly without exception text, leaving the
+  durable `JobIntent` in `pending` state for retry by `jobs_run_due`.
+
 ## 0.5.42
 
 - Event series parity with AI Shipping Labs (intake `eae4bdb7`):
