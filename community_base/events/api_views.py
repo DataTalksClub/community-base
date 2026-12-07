@@ -14,7 +14,13 @@ from community_base.events.guest_invitations import invite_guest
 from community_base.events.integration_jobs import enqueue_recording_processing, enqueue_zoom_sync
 from community_base.events.models import Event, EventRegistration, EventSeries, Host
 from community_base.events.registration import register_for_event, unregister_from_event
-from community_base.events.services import allocate_public_id, cancel_event, publish_event
+from community_base.events.services import (
+    allocate_public_id,
+    attach_event_to_series,
+    cancel_event,
+    detach_event_from_series,
+    publish_event,
+)
 from community_base.events.studio_forms import EventForm, EventSeriesForm, HostForm
 
 OBJECT = {"type": "object"}
@@ -116,6 +122,9 @@ def serialize_series(item):
         "required_level": item.required_level,
         "is_active": item.is_active,
         "visibility": item.visibility,
+        "event_count": item.event_count,
+        "published_event_count": item.published_event_count,
+        "schedule_label": item.schedule_label,
     }
 
 
@@ -442,6 +451,21 @@ def series_post(request):
 
 
 @route(
+    "GET",
+    "event-series/<int:series_id>",
+    None,
+    "Read an event series and its occurrences for staff",
+    OBJECT,
+    authentication="session",
+)
+def series_detail_get(request, series_id):
+    _staff(request)
+    item = _series(series_id)
+    events = [serialize_event(event) for event in item.events.order_by("start_datetime", "pk")]
+    return JsonResponse({"event_series": serialize_series(item), "events": events})
+
+
+@route(
     "PATCH",
     "event-series/<int:series_id>",
     None,
@@ -454,6 +478,55 @@ def series_patch(request, series_id):
     _staff(request)
     item = _model_form(request, EventSeriesForm, instance=_series(series_id))
     return JsonResponse({"event_series": serialize_series(item)})
+
+
+@route(
+    "POST",
+    "event-series/<int:series_id>/events/<int:event_id>/attach",
+    None,
+    "Attach an event to an event series",
+    OBJECT,
+    OBJECT,
+    authentication="session",
+)
+def series_attach_post(request, series_id, event_id):
+    _staff(request)
+    values = read_json_object(request)
+    unknown = set(values) - {"series_position"}
+    if unknown:
+        raise APIError(
+            400,
+            "unknown_fields",
+            "Request contains unsupported fields.",
+            details={"fields": sorted(unknown)},
+        )
+    try:
+        event = attach_event_to_series(
+            _event(event_id),
+            _series(series_id),
+            position=values.get("series_position"),
+        )
+    except ValidationError as error:
+        raise APIError(400, "validation_error", str(error)) from error
+    return JsonResponse({"event": serialize_event(event)})
+
+
+@route(
+    "DELETE",
+    "event-series/<int:series_id>/events/<int:event_id>/detach",
+    None,
+    "Detach an event from an event series",
+    OBJECT,
+    authentication="session",
+)
+def series_detach_delete(request, series_id, event_id):
+    _staff(request)
+    series = _series(series_id)
+    event = _event(event_id)
+    if event.event_series_id != series.pk:
+        raise APIError(404, "event_not_in_series", "Event is not attached to this series.")
+    event = detach_event_from_series(event)
+    return JsonResponse({"event": serialize_event(event)})
 
 
 @route(

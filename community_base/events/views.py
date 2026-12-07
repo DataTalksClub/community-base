@@ -15,10 +15,18 @@ from community_base.events.anonymous_registration import (
 from community_base.events.feedback import submit_feedback
 from community_base.events.forms import AnonymousEventRegistrationForm, EventFeedbackForm
 from community_base.events.integrations.calendar import generate_ics
-from community_base.events.models import VISIBILITY_HIDDEN, Event, EventRegistration
-from community_base.events.registration import register_for_event, unregister_from_event
-from community_base.events.routing import event_url
-from community_base.events.services import can_register_for_event
+from community_base.events.models import VISIBILITY_HIDDEN, Event, EventRegistration, EventSeries
+from community_base.events.registration import (
+    register_for_event,
+    register_for_series,
+    unregister_from_event,
+)
+from community_base.events.routing import event_series_url, event_url
+from community_base.events.services import (
+    can_register_for_event,
+    get_public_series,
+    series_public_context,
+)
 from community_base.events.tokens import RegistrationTokenError
 from community_base.kernel.conf import get
 from community_base.kernel.responses import no_store
@@ -323,3 +331,40 @@ def event_calendar(request, slug, public_id=None):
     )
     response["Content-Disposition"] = f'attachment; filename="{event.slug}.ics"'
     return _private(response) if request.user.is_authenticated else response
+
+
+@require_GET
+def event_series_redirect(request, series_id):
+    series = get_object_or_404(EventSeries, pk=series_id)
+    return redirect(event_series_url(series), permanent=True)
+
+
+@require_GET
+def event_series_detail(request, series_id, slug):
+    series = get_object_or_404(EventSeries, pk=series_id)
+    if slug != series.slug:
+        return redirect(event_series_url(series), permanent=True)
+    visible = get_public_series(series, user=request.user)
+    if visible is None:
+        raise Http404("Event series is not publicly visible.")
+    context = series_public_context(visible, user=request.user)
+    context["event_url"] = event_url
+    response = render(request, "events/event_series.html", context)
+    return _private(response) if (request.user.is_authenticated or visible.is_hidden) else response
+
+
+@require_POST
+def event_series_register(request, series_id, slug):
+    if not request.user.is_authenticated:
+        raise PermissionDenied
+    series = get_object_or_404(EventSeries, pk=series_id)
+    visible = get_public_series(series, user=request.user)
+    if visible is None:
+        raise Http404("Event series is not publicly visible.")
+    _standing, _created, summary = register_for_series(visible, request.user)
+    if summary.registered:
+        noun = "session" if summary.registered == 1 else "sessions"
+        messages.success(request, f"Registered for {summary.registered} upcoming {noun}.")
+    else:
+        messages.info(request, "You are registered for this series.")
+    return redirect(event_series_url(visible))

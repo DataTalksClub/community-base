@@ -49,21 +49,30 @@ event is addressed by its canonical URL only; superseded paths return 404.
 The package owns these stable URL names:
 
 - `events_list` and `event_detail`
+- `event_series_detail`, `event_series_redirect` and `event_series_register`
 - `event_register`, `event_unregister` and `event_feedback`
 - `event_registration_verify` and `event_registration_manage`
 - `event_calendar`
 
-You can override `event_list.html`, `event_detail.html`, `registration_result.html` and
-`registration_manage.html` with the same paths under `templates/events/`.
+You can override `event_list.html`, `event_detail.html`, `event_series.html`,
+`registration_result.html` and `registration_manage.html` with the same paths under
+`templates/events/`.
 
-## Series visibility
+## Event series
 
-`EventSeries.visibility` is `public` (default) or `hidden`. A hidden series is excluded from the
-public event listing; its events stay reachable by direct URL and keep working for registration,
-feedback, calendar download and the Studio pages. `visibility` is a separate flag from `is_active`,
-which the package does not otherwise use yet (there is no public series page today; `is_active`
-exists for a future one). Set `visibility` from Studio (`events_studio_series_edit`) or the
-`event-series` API routes; the Studio series list marks a hidden series with a `Hidden` badge.
+`EventSeries` groups either a weekly recurring schedule (`cadence="weekly"`) or a curated
+collection (`cadence="none"`). `EventSeries.visibility` is `public` (default) or `hidden`.
+A hidden series is excluded from public event and series listings; its public series page
+returns 404 unless the viewer is staff or authorized by the optional
+`EVENT_SERIES_ENTITLEMENT_CHECK` hook. `is_active` is a separate flag that hides the public
+series page from non-staff visitors regardless of `visibility`.
+
+Reusable service helpers live in `community_base.events.series_lookup` (`resolve_event_series`)
+and `community_base.events.services` (`attach_event_to_series`, `detach_event_from_series`,
+`publish_series_drafts`, `is_entitled_for_series`, `public_series_queryset`,
+`get_public_series`, `series_public_events`, `series_public_context`). Manage series, attach
+or detach events, and publish draft occurrences from Studio (`events_studio_series_list`,
+`events_studio_series_detail`, `events_studio_series_edit`) or the `event-series` API routes.
 
 ## Configuration and hooks
 
@@ -79,6 +88,7 @@ or raw provider response.
 You can provide these optional callables:
 
 - `HOST_PROFILE_RESOLVER` maps a package host to a site profile URL.
+- `EVENT_SERIES_ENTITLEMENT_CHECK` returns whether a user may access a hidden `EventSeries`.
 - `EVENT_BANNER_GENERATOR` returns a banner URL.
 - `EVENT_WRITEUP_RESOLVER` returns a dictionary with `url` and `title`.
 - `EVENT_RECORDING_PROCESSOR` converts an opaque provider reference into safe recording URLs.

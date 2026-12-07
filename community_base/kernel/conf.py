@@ -89,6 +89,7 @@ DEFAULTS = {
     "EVENT_BANNER_GENERATOR": None,
     "EVENT_RECORDING_PROCESSOR": None,
     "EVENT_RECORDING_READY_HOOK": None,
+    "EVENT_SERIES_ENTITLEMENT_CHECK": None,
     "EVENT_WRITEUP_RESOLVER": None,
     "MAIL_BACKEND": "memory",
     "MAIL_CONTEXT_RESOLVER": "community_base.mail.context.resolve_delivery_context",

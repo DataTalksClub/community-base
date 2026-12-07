@@ -4,6 +4,17 @@ from community_base.events import views
 
 urlpatterns = [
     path("", views.event_list, name="events_list"),
+    path("series/<int:series_id>/", views.event_series_redirect, name="event_series_redirect"),
+    path(
+        "series/<int:series_id>/<slug:slug>/register/",
+        views.event_series_register,
+        name="event_series_register",
+    ),
+    path(
+        "series/<int:series_id>/<slug:slug>/",
+        views.event_series_detail,
+        name="event_series_detail",
+    ),
     path("registration/verify/", views.registration_verify, name="event_registration_verify"),
     path("registration/manage/", views.registration_manage, name="event_registration_manage"),
     path("<int:public_id>/<slug:slug>/register/", views.event_register, name="event_register"),

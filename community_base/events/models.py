@@ -1,5 +1,6 @@
 import uuid
 from datetime import timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -31,6 +32,9 @@ SERIES_CADENCES = (("weekly", "Weekly"), ("none", "No fixed cadence"))
 WEEKDAYS = tuple(
     enumerate(("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))
 )
+PUBLIC_EVENT_STATUSES = ("upcoming", "completed")
+WEEKLY_GAP_DAYS = 7
+WEEKLY_GAP_TOLERANCE_DAYS = 1
 
 # Issue #249 (donor: AI-Shipping-Labs/website #1660). A NEW, separate flag from
 # ``is_active``: ``is_active`` only affects the series' own detail page (an inactive
@@ -106,7 +110,18 @@ class EventSeries(TimestampedModel):
     def save(self, *args, **kwargs):
         if not self.slug:
             self.slug = slugify(self.name)[:300]
+        if self.description:
+            from community_base.content_sync.rendering import render_markdown
+
+            self.description_html = render_markdown(self.description)
+        else:
+            self.description_html = ""
         super().save(*args, **kwargs)
+
+    def get_absolute_url(self):
+        from community_base.events.routing import event_series_url
+
+        return event_series_url(self)
 
     def clean(self):
         super().clean()
@@ -120,6 +135,10 @@ class EventSeries(TimestampedModel):
         return self.events.count()
 
     @property
+    def published_event_count(self):
+        return self.events.filter(status__in=PUBLIC_EVENT_STATUSES).count()
+
+    @property
     def is_hidden(self):
         """True when ``visibility='hidden'`` (issue #249).
 
@@ -128,6 +147,81 @@ class EventSeries(TimestampedModel):
         registration.
         """
         return self.visibility == VISIBILITY_HIDDEN
+
+    def is_publicly_visible(self):
+        """Return True when a non-staff visitor may load the public series page."""
+        return bool(self.is_active and self.published_event_count > 0)
+
+    @property
+    def cadence_prefix(self):
+        """Short 'Every <weekday>' prefix for compact event cards."""
+        if self.cadence == "weekly" and self.day_of_week is not None:
+            return f"Every {self.get_day_of_week_display()}"
+        return ""
+
+    @property
+    def list_badge_label(self):
+        """Neutral pill label for a series occurrence on public timelines."""
+        return "Series"
+
+    def _visible_occurrences(self):
+        return list(
+            self.events.filter(status__in=PUBLIC_EVENT_STATUSES).order_by("start_datetime", "pk")
+        )
+
+    @staticmethod
+    def _event_local_start(occurrence):
+        try:
+            zone = ZoneInfo(occurrence.timezone)
+        except ZoneInfoNotFoundError:
+            zone = ZoneInfo("UTC")
+        return occurrence.start_datetime.astimezone(zone)
+
+    @property
+    def is_regular_cadence(self):
+        """True only when visible occurrences follow the stored weekly cadence."""
+        if self.cadence != "weekly" or self.day_of_week is None or self.start_time is None:
+            return False
+        occurrences = self._visible_occurrences()
+        if len(occurrences) < 2:
+            return False
+        for occurrence in occurrences:
+            local = self._event_local_start(occurrence)
+            if local.weekday() != self.day_of_week:
+                return False
+            if (local.hour, local.minute) != (self.start_time.hour, self.start_time.minute):
+                return False
+        for earlier, later in zip(occurrences, occurrences[1:], strict=False):
+            gap_days = (later.start_datetime - earlier.start_datetime).days
+            if not (
+                WEEKLY_GAP_DAYS - WEEKLY_GAP_TOLERANCE_DAYS
+                <= gap_days
+                <= WEEKLY_GAP_DAYS + WEEKLY_GAP_TOLERANCE_DAYS
+            ):
+                return False
+        return True
+
+    @property
+    def schedule_label(self):
+        """Human-readable schedule summary derived from visible occurrences."""
+        if self.is_regular_cadence:
+            return (
+                f"{self.get_cadence_display()} on "
+                f"{self.get_day_of_week_display()} at "
+                f"{self.start_time.strftime('%H:%M')} {self.timezone}"
+            )
+        occurrences = self._visible_occurrences()
+        if not occurrences:
+            return ""
+        count = len(occurrences)
+        first = self._event_local_start(occurrences[0])
+        last = self._event_local_start(occurrences[-1])
+        noun = "session" if count == 1 else "sessions"
+        first_str = first.strftime("%a, %b %d, %Y")
+        if count == 1:
+            return f"{count} {noun} · {first_str}"
+        last_str = last.strftime("%a, %b %d, %Y")
+        return f"{count} {noun} · {first_str} – {last_str}"
 
 
 class Event(TimestampedModel):

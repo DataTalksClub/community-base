@@ -1,6 +1,77 @@
 {% extends "community_base/studio/base.html" %}
+{% load studio_filters %}
+
 {% block studio_title %}Event series{% endblock %}
+
 {% block content %}{% block studio_content %}
-<h1>Event series</h1><p><a href="{% url 'events_studio_series_create' %}">Create series</a></p>
-<ul>{% for series in series_list %}<li><a href="{% url 'events_studio_series_edit' series.pk %}">{{ series.name }}</a> · {{ series.cadence }}{% if series.is_hidden %} · <span class="cb-badge">Hidden</span>{% endif %} <form method="post" action="{% url 'events_studio_series_delete' series.pk %}">{% csrf_token %}<button type="submit">Delete</button></form></li>{% empty %}<li>No event series.</li>{% endfor %}</ul>
+{% url 'events_studio_list' as events_list_url %}
+{% studio_header_actions title="Event series" subtitle="Group recurring or curated events into a series and manage them together." back_url=events_list_url back_label="Back to events" %}
+  <a href="{% url 'events_studio_series_create' %}"
+     class="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+     data-testid="event-series-new-button">
+    <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
+    <span>New event series</span>
+  </a>
+{% endstudio_header_actions %}
+
+{% studio_list_filter search "" "Search event series..." None False %}
+
+{% if series_list or search %}
+<div class="{% studio_list_class 'wrapper' %}">
+  <table class="{% studio_list_class 'table' %}">
+    <thead class="{% studio_list_class 'thead' %}">
+      <tr>
+        <th class="{% studio_list_class 'th' %}">Name</th>
+        <th class="{% studio_list_class 'th' %}">Schedule</th>
+        <th class="{% studio_list_class 'th' %}">Events</th>
+        <th class="{% studio_list_class 'th' %}">Created</th>
+        <th class="{% studio_list_class 'th' 'right' %}">Actions</th>
+      </tr>
+    </thead>
+    <tbody class="{% studio_list_class 'tbody' %}">
+      {% for series in series_list %}
+      <tr class="{% studio_list_class 'row' %}" data-testid="event-series-row">
+        <td class="px-6 py-3" data-label="Name">
+          <div class="flex flex-wrap items-center gap-2">
+            <a href="{% url 'events_studio_series_detail' series_id=series.pk %}"
+               class="text-sm font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{{ series.name }}</a>
+            {% if series.is_hidden %}
+              {% studio_status_badge "hidden" "Hidden" %}
+            {% endif %}
+            {% if not series.is_active %}
+              {% studio_status_badge "inactive" "Inactive" %}
+            {% endif %}
+          </div>
+          <p class="mt-1 text-xs text-muted-foreground">/{{ series.slug }}</p>
+        </td>
+        <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Schedule">
+          {{ series.schedule_label|default:"No occurrences scheduled" }}
+        </td>
+        <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Events">
+          {{ series.event_count }}
+        </td>
+        <td class="px-6 py-3 whitespace-nowrap text-sm text-muted-foreground" data-label="Created">
+          {{ series.created_at|operator_date }}
+        </td>
+        <td class="px-6 py-3 {% studio_list_class 'action_cell' %}" data-label="Actions">
+          <div class="{% studio_list_class 'action_group' %}">
+            {% url 'events_studio_series_detail' series_id=series.pk as detail_url %}
+            {% studio_list_action detail_url "Manage" "secondary" %}
+          </div>
+        </td>
+      </tr>
+      {% empty %}
+        {% url 'events_studio_series_list' as clear_url %}
+        {% studio_empty_state "filter" entity_label="event series" entity_label_plural="event series" clear_url=clear_url colspan=5 %}
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if show_pager %}
+    {% include "community_base/studio/includes/list_pager.html" with pager_testid_prefix="event-series-list-pager" %}
+  {% endif %}
+</div>
+{% else %}
+  {% url 'events_studio_series_create' as create_url %}
+  {% studio_empty_state "fresh" entity_label="event series" entity_label_plural="event series" create_url=create_url %}
+{% endif %}
 {% endblock %}{% endblock %}

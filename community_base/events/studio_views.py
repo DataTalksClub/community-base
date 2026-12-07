@@ -8,7 +8,14 @@ from django.views.decorators.http import require_POST
 from community_base.events.guest_invitations import invite_guest
 from community_base.events.models import Event, EventRegistration, EventSeries, Host
 from community_base.events.registration import record_attendance
-from community_base.events.services import allocate_public_id, cancel_event, publish_event
+from community_base.events.services import (
+    allocate_public_id,
+    attach_event_to_series,
+    cancel_event,
+    detach_event_from_series,
+    publish_event,
+    publish_series_drafts,
+)
 from community_base.events.studio_forms import (
     EventForm,
     EventSeriesForm,
@@ -196,25 +203,125 @@ def _collection(request, model, template, context_name):
 
 @staff_required
 def series_list(request):
-    return _collection(
-        request, EventSeries, "community_base/events/studio/series_list.html", "series_list"
+    rows = EventSeries.objects.all().order_by("-created_at")
+    query = request.GET.get("q", "").strip()
+    if query:
+        rows = rows.filter(
+            Q(name__icontains=query)
+            | Q(slug__icontains=query)
+            | Q(cadence__icontains=query)
+            | Q(timezone__icontains=query)
+        )
+    pager = studio_pagination_context(request, rows)
+    return render(
+        request,
+        "community_base/events/studio/series_list.html",
+        {
+            "series_list": pager["page"].object_list,
+            "q": query,
+            "search": query,
+            **pager,
+        },
+    )
+
+
+@staff_required
+def series_detail(request, series_id):
+    series = get_object_or_404(EventSeries, pk=series_id)
+    events = list(
+        series.events.annotate(registration_count=Count("registrations")).order_by(
+            "start_datetime", "pk"
+        )
+    )
+    attachable_events = list(
+        Event.objects.filter(event_series__isnull=True).order_by("-start_datetime", "pk")[:100]
+    )
+    draft_count = sum(1 for item in events if item.status == "draft")
+    return render(
+        request,
+        "community_base/events/studio/series_detail.html",
+        {
+            "series": series,
+            "events": events,
+            "attachable_events": attachable_events,
+            "draft_count": draft_count,
+        },
     )
 
 
 @staff_required
 def series_create(request):
-    return _named_form(request, EventSeriesForm, "series", "events_studio_series_list")
+    result = _save_form(request, EventSeriesForm)
+    if isinstance(result, EventSeries):
+        _audit(request, "events.series.created", result)
+        messages.success(request, "Series created.")
+        return redirect("events_studio_series_detail", series_id=result.pk)
+    return render(
+        request,
+        "community_base/events/studio/series_form.html",
+        {"form": result, "object": None, "kind": "series"},
+        status=400 if request.method == "POST" else 200,
+    )
 
 
 @staff_required
 def series_edit(request, series_id):
-    return _named_form(
+    series = get_object_or_404(EventSeries, pk=series_id)
+    result = _save_form(request, EventSeriesForm, instance=series)
+    if isinstance(result, EventSeries):
+        _audit(request, "events.series.updated", result)
+        messages.success(request, "Series updated.")
+        return redirect("events_studio_series_detail", series_id=result.pk)
+    return render(
         request,
-        EventSeriesForm,
-        "series",
-        "events_studio_series_list",
-        get_object_or_404(EventSeries, pk=series_id),
+        "community_base/events/studio/series_form.html",
+        {"form": result, "object": series, "kind": "series"},
+        status=400 if request.method == "POST" else 200,
     )
+
+
+@require_POST
+@staff_required
+def series_attach_event(request, series_id):
+    series = get_object_or_404(EventSeries, pk=series_id)
+    event_id = (request.POST.get("event_id") or "").strip()
+    if not event_id.isdigit():
+        messages.error(request, "Select an event to attach.")
+        return redirect("events_studio_series_detail", series_id=series.pk)
+    event = get_object_or_404(Event, pk=int(event_id))
+    try:
+        attach_event_to_series(event, series)
+    except ValidationError as error:
+        messages.error(request, str(error))
+    else:
+        _audit(request, "events.series.event_attached", series, event_ref=str(event.pk))
+        messages.success(request, f'Attached "{event.title}" to this series.')
+    return redirect("events_studio_series_detail", series_id=series.pk)
+
+
+@require_POST
+@staff_required
+def series_detach_event(request, series_id, event_id):
+    series = get_object_or_404(EventSeries, pk=series_id)
+    event = get_object_or_404(Event, pk=event_id, event_series=series)
+    detach_event_from_series(event)
+    _audit(request, "events.series.event_detached", series, event_ref=str(event.pk))
+    messages.success(request, f'Detached "{event.title}" from this series.')
+    return redirect("events_studio_series_detail", series_id=series.pk)
+
+
+@require_POST
+@staff_required
+def series_publish_all(request, series_id):
+    series = get_object_or_404(EventSeries, pk=series_id)
+    published = publish_series_drafts(series)
+    if published:
+        _audit(request, "events.series.drafts_published", series, count=len(published))
+        noun = "draft" if len(published) == 1 else "drafts"
+        messages.success(request, f"Published {len(published)} {noun}.")
+    else:
+        messages.info(request, "No draft events to publish.")
+    return redirect("events_studio_series_detail", series_id=series.pk)
 
 
 @staff_required

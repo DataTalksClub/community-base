@@ -17,3 +17,7 @@ def event_url(event, *, route="event_detail"):
             raise ImproperlyConfigured("Published events require public_id routes.")
         return reverse(route, kwargs={"public_id": event.public_id, "slug": event.slug})
     return reverse(route, kwargs={"slug": event.slug})
+
+
+def event_series_url(series, *, route="event_series_detail"):
+    return reverse(route, kwargs={"series_id": series.pk, "slug": series.slug})

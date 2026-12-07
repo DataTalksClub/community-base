@@ -172,6 +172,73 @@ def register_for_series(series, user):
     return standing, created, enroll_user_in_series(user, series)
 
 
+def clear_series_opt_outs(user, series):
+    """Drop every occurrence opt-out ``user`` holds for ``series``."""
+    _require_member(user)
+    deleted, _ = SeriesOccurrenceOptOut.objects.filter(user=user, series=series).delete()
+    return deleted
+
+
+def record_series_opt_out(user, event):
+    """Record that ``user`` is skipping this one occurrence of its series."""
+    _require_member(user)
+    series_id = event.event_series_id
+    if series_id is None:
+        return False
+    if not SeriesRegistration.objects.filter(series_id=series_id, user=user).exists():
+        return False
+    SeriesOccurrenceOptOut.objects.get_or_create(
+        event=event,
+        user=user,
+        defaults={"series_id": series_id},
+    )
+    return True
+
+
+@transaction.atomic
+def register_occurrence_with_series(user, event):
+    """Register ``user`` for ``event`` and fan out across its series."""
+    _require_member(user)
+    series = event.event_series
+    if series is None:
+        return None
+    SeriesOccurrenceOptOut.objects.filter(event=event, user=user).delete()
+    SeriesRegistration.objects.get_or_create(series=series, user=user)
+    return enroll_user_in_series(user, series)
+
+
+def series_registration_summary(user, series):
+    """Return the read-only fan-out summary for ``user`` across ``series``."""
+    _require_member(user)
+    occurrences = _eligible_occurrences(series)
+    already_registered = set(
+        EventRegistration.objects.filter(
+            user=user,
+            event__in=occurrences,
+            status__in=(
+                EventRegistration.Status.PENDING_VERIFICATION,
+                EventRegistration.Status.CONFIRMED,
+            ),
+        ).values_list("event_id", flat=True)
+    )
+    opted_out = set(
+        SeriesOccurrenceOptOut.objects.filter(user=user, event__in=occurrences).values_list(
+            "event_id", flat=True
+        )
+    )
+    counts = {"registered": 0, "already_registered": 0, "no_access": 0, "opted_out": 0}
+    for event in occurrences:
+        if event.pk in already_registered:
+            counts["already_registered"] += 1
+        elif event.pk in opted_out:
+            counts["opted_out"] += 1
+        elif not can_access(user, event):
+            counts["no_access"] += 1
+        else:
+            counts["already_registered"] += 1
+    return SeriesEnrollmentSummary(**counts, total_occurrences=len(occurrences))
+
+
 @transaction.atomic
 def enroll_series_registrants_in_event(event):
     event = Event.objects.select_for_update().select_related("event_series").get(pk=event.pk)

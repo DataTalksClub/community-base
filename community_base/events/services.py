@@ -3,16 +3,26 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Count, Exists, OuterRef
 from django.utils import timezone
 from django.utils.text import slugify
 
 from community_base.events.models import (
+    PUBLIC_EVENT_STATUSES,
+    VISIBILITY_HIDDEN,
     Event,
     EventPublicIdSequence,
+    EventRegistration,
     EventReminder,
     EventSeries,
+    SeriesRegistration,
 )
 from community_base.events.registration import enroll_series_registrants_in_event
+from community_base.events.series_lookup import (
+    EventSeriesLookupResult,
+    EventSeriesLookupStatus,
+    resolve_event_series,
+)
 from community_base.events.signals import event_cancelled, event_published, event_rescheduled
 from community_base.jobs.dispatch import dispatch_after_commit
 from community_base.kernel.access import can_access
@@ -180,3 +190,209 @@ def create_weekly_occurrences(series, *, first_date, count, duration=timedelta(h
             )
         )
     return tuple(created)
+
+
+@transaction.atomic
+def attach_event_to_series(event, series, *, position=None):
+    """Attach an existing ``Event`` to an ``EventSeries``, assigning ``series_position``."""
+    original_event = event
+    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    if event.event_series_id == series.pk and (
+        position is None or event.series_position == position
+    ):
+        original_event.event_series = series
+        original_event.series_position = event.series_position
+        return event
+    if position is None:
+        last_position = (
+            series.events.order_by("-series_position")
+            .values_list("series_position", flat=True)
+            .first()
+            or 0
+        )
+        position = last_position + 1
+    else:
+        if not isinstance(position, int) or isinstance(position, bool) or position < 1:
+            raise ValidationError("series_position must be a positive integer.")
+        if (
+            series.events.exclude(pk=event.pk)
+            .filter(series_position=position)
+            .exists()
+        ):
+            raise ValidationError("series_position is already taken in this series.")
+    event.event_series = series
+    event.series_position = position
+    event.save(update_fields=("event_series", "series_position", "updated_at"))
+    original_event.event_series = series
+    original_event.series_position = position
+    if event.is_upcoming:
+        enroll_series_registrants_in_event(event)
+    return event
+
+
+@transaction.atomic
+def detach_event_from_series(event):
+    """Detach an ``Event`` from its ``EventSeries`` and clear ``series_position``."""
+    original_event = event
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    if event.event_series_id is None and event.series_position is None:
+        original_event.event_series = None
+        original_event.series_position = None
+        return event
+    event.event_series = None
+    event.series_position = None
+    event.save(update_fields=("event_series", "series_position", "updated_at"))
+    original_event.event_series = None
+    original_event.series_position = None
+    return event
+
+
+@transaction.atomic
+def publish_series_drafts(series):
+    """Publish all draft occurrences belonging to ``series``."""
+    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    drafts = list(series.events.filter(status="draft").order_by("start_datetime", "pk"))
+    published = [publish_event(item) for item in drafts]
+    return tuple(published)
+
+
+def is_entitled_for_series(user, series):
+    """Return whether ``user`` may access a hidden series' gated pages.
+
+    Staff are always entitled. Consuming sites can supply additional domain
+    rules (for example cohort or sprint enrollment) through
+    ``COMMUNITY_BASE["EVENT_SERIES_ENTITLEMENT_CHECK"]``.
+    """
+    if series is None or user is None or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(user, "is_staff", False):
+        return True
+    configured = get("EVENT_SERIES_ENTITLEMENT_CHECK")
+    if configured is None:
+        return False
+    callback = resolve(configured) if isinstance(configured, str) else configured
+    return bool(callback(user, series))
+
+
+def public_series_queryset(*, include_hidden=False):
+    """Return active ``EventSeries`` with at least one published occurrence."""
+    published_events = Event.objects.filter(
+        event_series_id=OuterRef("pk"),
+        status__in=PUBLIC_EVENT_STATUSES,
+    )
+    qs = EventSeries.objects.filter(is_active=True).annotate(
+        _has_published_events=Exists(published_events),
+    ).filter(_has_published_events=True)
+    if not include_hidden:
+        qs = qs.exclude(visibility=VISIBILITY_HIDDEN)
+    return qs.order_by("-created_at")
+
+
+def get_public_series(identifier, *, user=None):
+    """Resolve an ``EventSeries`` by instance, pk, or slug enforcing visibility gates.
+
+    Returns ``None`` when the series does not exist or is not visible to ``user``.
+    Staff bypass both ``is_publicly_visible()`` and ``is_hidden``.
+    """
+    if isinstance(identifier, EventSeries):
+        series = identifier
+    else:
+        lookup = resolve_event_series(identifier)
+        if lookup.status != EventSeriesLookupStatus.FOUND:
+            return None
+        series = lookup.event_series
+    is_staff = bool(getattr(user, "is_staff", False))
+    if not is_staff and not series.is_publicly_visible():
+        return None
+    if series.is_hidden and not is_entitled_for_series(user, series):
+        return None
+    return series
+
+
+def series_public_events(series, *, include_non_public=False):
+    """Return chronologically ordered occurrences of ``series`` for public display."""
+    qs = (
+        series.events.annotate(registration_count=Count("registrations"))
+        .prefetch_related("event_host_links__host")
+        .order_by("start_datetime", "pk")
+    )
+    if not include_non_public:
+        qs = qs.filter(status__in=PUBLIC_EVENT_STATUSES)
+    return qs
+
+
+def _valid_timezone_name(tz_name, fallback="UTC"):
+    if not tz_name:
+        return fallback
+    try:
+        ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        return fallback
+    return tz_name
+
+
+def series_public_context(series, *, user=None):
+    """Build reusable template/view context for a public event series page."""
+    is_staff = bool(getattr(user, "is_staff", False))
+    events = list(series_public_events(series, include_non_public=is_staff))
+    upcoming_events = [item for item in events if item.is_upcoming]
+    past_events = [item for item in events if item.is_past]
+
+    is_authenticated = bool(user is not None and getattr(user, "is_authenticated", False))
+    is_series_registered = False
+    registered_event_ids = set()
+    if is_authenticated:
+        is_series_registered = SeriesRegistration.objects.filter(
+            series=series, user=user
+        ).exists()
+        registered_event_ids = set(
+            EventRegistration.objects.filter(
+                user=user,
+                event__in=events,
+                status__in=(
+                    EventRegistration.Status.PENDING_VERIFICATION,
+                    EventRegistration.Status.CONFIRMED,
+                ),
+            ).values_list("event_id", flat=True)
+        )
+
+    has_upcoming_to_register = any(
+        item.pk not in registered_event_ids and (not is_authenticated or can_access(user, item))
+        for item in upcoming_events
+    )
+    return {
+        "series": series,
+        "events": events,
+        "upcoming_events": upcoming_events,
+        "past_events": past_events,
+        "schedule_label": series.schedule_label,
+        "is_series_registered": is_series_registered,
+        "registered_event_ids": registered_event_ids,
+        "upcoming_count": len(upcoming_events),
+        "has_upcoming_to_register": has_upcoming_to_register,
+        "display_timezone": _valid_timezone_name(series.timezone),
+    }
+
+
+__all__ = [
+    "EventSeriesLookupResult",
+    "EventSeriesLookupStatus",
+    "allocate_public_id",
+    "attach_event_to_series",
+    "can_register_for_event",
+    "cancel_event",
+    "create_weekly_occurrences",
+    "detach_event_from_series",
+    "get_public_series",
+    "host_profile_url",
+    "is_entitled_for_series",
+    "publish_event",
+    "publish_series_drafts",
+    "public_series_queryset",
+    "reschedule_event",
+    "reserve_public_id",
+    "resolve_event_series",
+    "series_public_context",
+    "series_public_events",
+]

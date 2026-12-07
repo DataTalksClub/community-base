@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.42
+
+- Event series parity with AI Shipping Labs (intake `eae4bdb7`):
+  - `EventSeries` model methods and properties: Markdown `description_html` rendering on save,
+    `get_absolute_url()`, `published_event_count`, `is_publicly_visible()`, `cadence_prefix`,
+    `list_badge_label`, `is_regular_cadence`, and `schedule_label`. No migrations.
+  - Canonical lookup service in `community_base.events.series_lookup` (`resolve_event_series`,
+    `EventSeriesLookupResult`, `EventSeriesLookupStatus`).
+  - Series-event operations and public read helpers in `community_base.events.services`
+    (`attach_event_to_series`, `detach_event_from_series`, `publish_series_drafts`,
+    `is_entitled_for_series`, `public_series_queryset`, `get_public_series`,
+    `series_public_events`, `series_public_context`) and optional
+    `COMMUNITY_BASE["EVENT_SERIES_ENTITLEMENT_CHECK"]` hook.
+  - Series registration helpers in `community_base.events.registration` (`clear_series_opt_outs`,
+    `record_series_opt_out`, `register_occurrence_with_series`, `series_registration_summary`).
+  - Public series routes (`event_series_detail`, `event_series_redirect`, `event_series_register`)
+    with overridable `templates/events/event_series.html`.
+  - Studio series list, detail, create/edit, attach/detach, and publish-all views and templates
+    using shared Studio design components, plus staff API detail/attach/detach routes.
+
 ## 0.5.41
 
 - Staff-triggered project results email for exact attempt submitters (`C5.2t`, #427):

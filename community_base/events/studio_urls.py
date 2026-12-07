@@ -21,9 +21,29 @@ urlpatterns = [
     path("event-series/", studio_views.series_list, name="events_studio_series_list"),
     path("event-series/create/", studio_views.series_create, name="events_studio_series_create"),
     path(
+        "event-series/<int:series_id>/",
+        studio_views.series_detail,
+        name="events_studio_series_detail",
+    ),
+    path(
         "event-series/<int:series_id>/edit/",
         studio_views.series_edit,
         name="events_studio_series_edit",
+    ),
+    path(
+        "event-series/<int:series_id>/attach/",
+        studio_views.series_attach_event,
+        name="events_studio_series_attach",
+    ),
+    path(
+        "event-series/<int:series_id>/events/<int:event_id>/detach/",
+        studio_views.series_detach_event,
+        name="events_studio_series_detach",
+    ),
+    path(
+        "event-series/<int:series_id>/publish-all/",
+        studio_views.series_publish_all,
+        name="events_studio_series_publish_all",
     ),
     path(
         "event-series/<int:series_id>/delete/",

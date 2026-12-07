@@ -1,0 +1,47 @@
+{% extends "community_base/public/base.html" %}
+{% block title %}{{ series.name }}{% endblock %}
+{% block meta_description %}{{ series.description|striptags|truncatewords:30 }}{% endblock %}
+{% block content %}
+<main class="cb-page cb-event-series">
+  <p><a href="{% url 'events_list' %}">All events</a></p>
+  <header class="cb-page-header">
+    <p>{{ series.list_badge_label }}{% if schedule_label %} · {{ schedule_label }}{% endif %}</p>
+    <h1 class="cb-page-title">{{ series.name }}</h1>
+    {% if series.description_html %}
+      <div class="cb-prose">{{ series.description_html|safe }}</div>
+    {% elif series.description %}
+      <p>{{ series.description|linebreaksbr }}</p>
+    {% endif %}
+  </header>
+
+  {% if messages %}<ul class="cb-messages">{% for message in messages %}<li>{{ message }}</li>{% endfor %}</ul>{% endif %}
+
+  {% if request.user.is_authenticated and has_upcoming_to_register %}
+    <section class="cb-section">
+      <form method="post" action="{% url 'event_series_register' series_id=series.pk slug=series.slug %}">
+        {% csrf_token %}
+        <button class="cb-button cb-button-primary" type="submit">Register for upcoming sessions</button>
+      </form>
+    </section>
+  {% elif request.user.is_authenticated and is_series_registered %}
+    <p class="cb-note">You are registered for this series.</p>
+  {% endif %}
+
+  <section class="cb-section" aria-labelledby="series-sessions">
+    <h2 class="cb-section-title" id="series-sessions">Sessions</h2>
+    {% for event in events %}
+      <article class="cb-card cb-event-card">
+        <p>
+          <time datetime="{{ event.start_datetime|date:'c' }}">{{ event.start_datetime }}</time>
+          {% if event.status == "draft" %} · Draft{% elif event.status == "cancelled" %} · Cancelled{% endif %}
+          {% if event.pk in registered_event_ids %} · Registered{% endif %}
+        </p>
+        <h3><a href="{{ event.get_absolute_url }}">{{ event.title }}</a></h3>
+        {% if event.description %}<p>{{ event.description|truncatewords:40 }}</p>{% endif %}
+      </article>
+    {% empty %}
+      <p>No sessions scheduled yet.</p>
+    {% endfor %}
+  </section>
+</main>
+{% endblock %}
