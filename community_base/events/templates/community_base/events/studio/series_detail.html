@@ -140,7 +140,7 @@
     <form method="post" action="{% url 'events_studio_series_attach' series_id=series.pk %}" class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center" data-testid="event-series-attach-form">
       {% csrf_token %}
       <label for="attach-event-select" class="sr-only">Event to attach</label>
-      <select id="attach-event-select" name="event_id" class="studio-select w-full flex-1 rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-accent">
+      <select id="attach-event-select" name="event_id" class="studio-select min-h-[44px] w-full flex-1 rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-accent">
         <option value="">Select an event...</option>
         {% for candidate in attachable_events %}
         <option value="{{ candidate.pk }}">{{ candidate.title }} ({{ candidate.start_datetime|operator_date }})</option>

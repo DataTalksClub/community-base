@@ -215,11 +215,7 @@ def attach_event_to_series(event, series, *, position=None):
     else:
         if not isinstance(position, int) or isinstance(position, bool) or position < 1:
             raise ValidationError("series_position must be a positive integer.")
-        if (
-            series.events.exclude(pk=event.pk)
-            .filter(series_position=position)
-            .exists()
-        ):
+        if series.events.exclude(pk=event.pk).filter(series_position=position).exists():
             raise ValidationError("series_position is already taken in this series.")
     event.event_series = series
     event.series_position = position
@@ -281,9 +277,13 @@ def public_series_queryset(*, include_hidden=False):
         event_series_id=OuterRef("pk"),
         status__in=PUBLIC_EVENT_STATUSES,
     )
-    qs = EventSeries.objects.filter(is_active=True).annotate(
-        _has_published_events=Exists(published_events),
-    ).filter(_has_published_events=True)
+    qs = (
+        EventSeries.objects.filter(is_active=True)
+        .annotate(
+            _has_published_events=Exists(published_events),
+        )
+        .filter(_has_published_events=True)
+    )
     if not include_hidden:
         qs = qs.exclude(visibility=VISIBILITY_HIDDEN)
     return qs.order_by("-created_at")
@@ -343,9 +343,7 @@ def series_public_context(series, *, user=None):
     is_series_registered = False
     registered_event_ids = set()
     if is_authenticated:
-        is_series_registered = SeriesRegistration.objects.filter(
-            series=series, user=user
-        ).exists()
+        is_series_registered = SeriesRegistration.objects.filter(series=series, user=user).exists()
         registered_event_ids = set(
             EventRegistration.objects.filter(
                 user=user,

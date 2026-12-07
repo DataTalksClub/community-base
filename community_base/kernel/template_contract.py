@@ -168,6 +168,7 @@ PUBLIC_TEMPLATES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     ("community_base.events", "events/event_detail.html", ("content", "meta_description", "title")),
     ("community_base.events", "events/event_list.html", ("content", "meta_description", "title")),
+    ("community_base.events", "events/event_series.html", ("content", "meta_description", "title")),
     (
         "community_base.events",
         "events/registration_manage.html",
