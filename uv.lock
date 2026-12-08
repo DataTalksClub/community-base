@@ -298,7 +298,7 @@ wheels = [
 
 [[package]]
 name = "community-base"
-version = "0.5.43"
+version = "0.5.44"
 source = { editable = "." }
 dependencies = [
     { name = "apispec" },

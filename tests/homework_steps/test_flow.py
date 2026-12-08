@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from unittest import mock
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
@@ -750,3 +751,106 @@ def test_forged_assignment_and_question_posts_create_no_draft(user, assignment):
     assert forged_assignment.status_code == 400
     assert forged_question.status_code == 400
     assert HomeworkDraft.objects.count() == 0
+
+
+def _save_post(user, assignment, adapter, *, answer, revision, step="q1"):
+    return flow(
+        user,
+        assignment,
+        adapter,
+        method="POST",
+        data={"homework_step": step, "revision": str(revision), "answer": answer},
+    )
+
+
+def test_save_reads_the_draft_once_and_writes_once(user, assignment, django_assert_num_queries):
+    # One routed read of the draft and the revision-checked UPDATE; no
+    # exists() probe, no get_or_create lookup and no read-back after the write.
+    adapter = Adapter()
+    flow(user, assignment, adapter)
+    token = str(HomeworkDraft.objects.get(user=user, assignment_key=assignment.key).token)
+    with django_assert_num_queries(2):
+        response = handle_stepper(
+            request(
+                user,
+                method="POST",
+                data={
+                    "homework_step": "q1",
+                    "revision": "0",
+                    "answer": "a",
+                    "draft_token": token,
+                },
+            ),
+            assignment,
+            adapter,
+            step_param="homework_step",
+        )
+    assert response.status_code == 302
+    draft = HomeworkDraft.objects.get(user=user, assignment_key=assignment.key)
+    assert (draft.answers, draft.revision) == ({"q1": "a"}, 1)
+
+
+def test_resume_get_reads_the_draft_without_a_write_lookup(user, assignment):
+    adapter = Adapter()
+    flow(user, assignment, adapter)
+    with mock.patch.object(
+        HomeworkDraft.objects, "get_or_create", side_effect=AssertionError("write lookup")
+    ):
+        assert flow(user, assignment, adapter, query="?homework_step=q1").status_code == 200
+
+
+def test_lagging_draft_read_never_drops_a_saved_answer(user, assignment):
+    # A replica that has not replayed the previous save returns the older
+    # draft; the save must merge into the primary's row, not the stale copy.
+    adapter = Adapter()
+    flow(user, assignment, adapter)
+    stale = HomeworkDraft.objects.get(user=user, assignment_key=assignment.key)
+    assert _save_post(user, assignment, adapter, answer="a", revision=0).status_code == 302
+
+    with (
+        mock.patch("community_base.homework_steps.views.find_draft", return_value=stale),
+        mock.patch("community_base.homework_steps.services.find_draft", return_value=stale),
+    ):
+        response = flow(
+            user,
+            assignment,
+            adapter,
+            method="POST",
+            data={"homework_step": "q2", "revision": "1", "answer": "Because"},
+        )
+
+    assert response.status_code == 302
+    draft = HomeworkDraft.objects.get(user=user, assignment_key=assignment.key)
+    assert draft.answers == {"q1": "a", "q2": "Because"}
+    assert draft.revision == 2
+
+
+def test_lagging_read_of_a_recreated_draft_uses_the_primary_token(user, assignment):
+    adapter = Adapter()
+    flow(user, assignment, adapter)
+    old = HomeworkDraft.objects.get(user=user, assignment_key=assignment.key)
+    clear_draft(user, assignment.key)
+    flow(user, assignment, adapter)
+    current = HomeworkDraft.objects.get(user=user, assignment_key=assignment.key)
+    assert current.token != old.token
+
+    with mock.patch("community_base.homework_steps.views.find_draft", return_value=old):
+        response = flow(
+            user,
+            assignment,
+            adapter,
+            method="POST",
+            data={"homework_step": "q1", "revision": "0", "answer": "b"},
+        )
+
+    assert response.status_code == 302
+    assert HomeworkDraft.objects.get(pk=current.pk).answers == {"q1": "b"}
+
+
+def test_service_save_without_a_draft_still_checks_the_primary(user, assignment):
+    first = save_answer(user, assignment, question_key="q1", answer="a", revision=0)
+    stale = HomeworkDraft.objects.get(pk=first.pk)
+    stale.revision, stale.answers = 0, {}
+    second = save_answer(user, assignment, question_key="q2", answer="Why", revision=1, draft=stale)
+    assert second.answers == {"q1": "a", "q2": "Why"}
+    assert HomeworkDraft.objects.get(pk=first.pk).answers == {"q1": "a", "q2": "Why"}

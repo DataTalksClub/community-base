@@ -7,11 +7,13 @@ from django.core.exceptions import ValidationError
 from django.http import HttpResponse, HttpResponseForbidden, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import redirect, render
 
-from community_base.homework_steps.models import HomeworkDraft
 from community_base.homework_steps.reveal import attach_results, result_for, revealed_results
 from community_base.homework_steps.services import (
     DraftConflict,
+    find_draft,
     get_or_seed_draft,
+    matches,
+    refresh_from_primary,
     save_answer,
     save_final_fields,
     submit_draft,
@@ -69,6 +71,14 @@ def _step_url(action, query_params, step_param, step, step_url_builder=None):
         url = step_url_builder(step)
         params = query_params
     return _append_query(url, params)
+
+
+def _matches_post(request, draft):
+    try:
+        revision = int(request.POST.get("revision", ""))
+    except ValueError:
+        return False
+    return matches(draft, revision, request.POST.get("draft_token", ""))
 
 
 def _has_submission(assignment, context):
@@ -351,10 +361,13 @@ def handle_stepper(
             _step(assignment, route_step or posted_step)
         except ValueError:
             return JsonResponse({"error": "Unknown step"}, status=400)
-    was_existing = HomeworkDraft.objects.filter(
-        user=request.user, assignment_key=assignment.key
-    ).exists()
-    draft = get_or_seed_draft(request.user, assignment)
+    found = find_draft(request.user, assignment)
+    was_existing = found is not None
+    draft = get_or_seed_draft(request.user, assignment, found=found)
+    if request.method == "POST" and not _matches_post(request, draft):
+        # A routed read may lag the primary; token, revision and the answers a
+        # save merges into are judged against the primary's draft.
+        draft = get_or_seed_draft(request.user, assignment, fresh=True)
     if request.method == "GET":
         assignment_context = assignment.context if isinstance(assignment.context, dict) else {}
         step = (
@@ -440,7 +453,12 @@ def handle_stepper(
         if step == "review":
             typed_fields = _final_fields_from_post(request, assignment)
             draft = save_final_fields(
-                request.user, assignment, values=typed_fields, revision=revision, token=token
+                request.user,
+                assignment,
+                values=typed_fields,
+                revision=revision,
+                token=token,
+                draft=draft,
             )
         elif step != "intro":
             question = next(q for q in assignment.questions if q.key == step)
@@ -452,6 +470,7 @@ def handle_stepper(
                 answer=typed_answer,
                 revision=revision,
                 token=token,
+                draft=draft,
             )
         elif revision != draft.revision:
             raise DraftConflict
@@ -477,7 +496,7 @@ def handle_stepper(
             return JsonResponse({"error": "Unknown destination"}, status=400)
         return redirect(_step_url(action, query_params, step_param, destination, step_url_builder))
     except DraftConflict:
-        draft.refresh_from_db()
+        refresh_from_primary(draft)
         return _render(
             request,
             assignment,
@@ -495,7 +514,7 @@ def handle_stepper(
             step_url_builder=step_url_builder,
         )
     except ValidationError as exc:
-        draft.refresh_from_db()
+        refresh_from_primary(draft)
         return _render(
             request,
             assignment,
