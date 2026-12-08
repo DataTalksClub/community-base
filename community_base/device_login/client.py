@@ -1,9 +1,15 @@
-"""Shared CLI device-login loop (requests-based).
+"""Shared CLI device login for community-base sites.
 
-The CLI starts a grant, prints the verification URL and the user code
-(the device code is never printed), then polls until the browser approves,
-denies, or the code expires. Site CLIs wrap this loop and store the
-returned credential with `storage.save_private_json`.
+The start, prompt and poll loop is ``dtc_device_login`` from
+DataTalksClub/auth (package ``dtc-shared-auth``), the same module the
+DataOps and Dapier CLIs use. This module only adapts it to a
+requests/httpx-style HTTP object, so every site CLI (``dtc``, ``asl``)
+gets the same prompt, the same concrete error messages and the same
+transient-network retry. Site CLIs store the returned credential with
+``storage.save_private_json`` or their own profile.
+
+The CLI prints the verification URL and the user code; the device code is
+never printed.
 """
 
 from __future__ import annotations
@@ -12,12 +18,26 @@ import time
 from collections.abc import Callable
 
 import requests
+from dtc_device_login import DeviceLoginError, describe_error
+from dtc_device_login import device_login as shared_device_login
+
+__all__ = ["DeviceLoginError", "default_label", "describe_error", "device_login"]
+
+REQUEST_TIMEOUT = 30.0
 
 
-class DeviceLoginError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
+def _transient_errors() -> tuple[type[BaseException], ...]:
+    errors: list[type[BaseException]] = [requests.ConnectionError, requests.Timeout, OSError]
+    try:
+        import httpx
+    except ImportError:
+        pass
+    else:
+        errors.append(httpx.TransportError)
+    return tuple(errors)
+
+
+TRANSIENT_ERRORS = _transient_errors()
 
 
 def default_label(fallback: str = "CLI") -> str:
@@ -37,6 +57,26 @@ def default_label(fallback: str = "CLI") -> str:
     return label[:80] or fallback
 
 
+def _poster(http) -> Callable[[str, dict], tuple[int, dict]]:
+    def post(url: str, body: dict) -> tuple[int, dict]:
+        response = http.post(url, json=body, timeout=REQUEST_TIMEOUT)
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        return response.status_code, data if isinstance(data, dict) else {}
+
+    return post
+
+
+def _line_printer(say: Callable[[str], None]) -> Callable[[str], None]:
+    def prompt(text: str) -> None:
+        for line in text.rstrip("\n").split("\n"):
+            say(line)
+
+    return prompt
+
+
 def device_login(
     base_url: str,
     *,
@@ -46,83 +86,36 @@ def device_login(
     opener: Callable[[str], None] | None = None,
     session: requests.Session | None = None,
     client: object | None = None,
+    sleeper: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.time,
 ) -> dict:
-    base = base_url.rstrip("/")
+    """Run the shared device login against ``base_url`` and return the credential.
+
+    ``client``/``session`` is any object with ``post(url, json=, timeout=)``
+    returning a response with ``status_code`` and ``json()`` (requests or
+    httpx). The returned credential must carry a ``token``.
+    """
     http = client or session or requests.Session()
-    say = printer or print
-    device_label = label or default_label()
-    try:
-        response = http.post(f"{base}/api/auth/device", json={"label": device_label}, timeout=30)
-    except Exception as error:
-        raise DeviceLoginError("invalid_request", f"Cannot reach {base}: {error}") from error
-    if response.status_code != 200:
-        raise DeviceLoginError("invalid_response", f"Login start failed: {response.text[:200]}")
-    try:
-        offer = response.json()
-    except ValueError as error:
-        raise DeviceLoginError("invalid_response", "Login start returned invalid JSON.") from error
-    for field in ("device_code", "user_code", "verification_uri"):
-        if not offer.get(field):
-            raise DeviceLoginError("invalid_response", "Login start returned an invalid offer.")
-    device_code = offer["device_code"]
-    user_code = offer["user_code"]
-    url = offer.get("verification_uri_complete") or offer["verification_uri"]
-    expires_in = offer.get("expires_in", 600) or 600
-    interval = max(float(offer.get("interval", 5) or 5), 1.0)
-    minutes = max(int(round(expires_in / 60)), 1)
 
-    say("")
-    say(f"  Confirm this code:  {user_code}")
-    say(f"    Open in a browser:  {url}")
-    say("    Open that link on a machine you trust and sign in as usual.")
-    say(f"    Waiting for confirmation (the code is valid for {minutes} minute(s))...")
-    say("")
-    if opener is not None:
-        try:
-            opener(url)
-        except Exception:
-            pass
-
-    deadline = time.monotonic() + max(timeout, expires_in + 15)
-    wait = interval
-    while True:
-        if time.monotonic() >= deadline:
-            raise DeviceLoginError("timeout", "Timed out waiting for browser approval.")
-        time.sleep(wait)
-        try:
-            poll = http.post(
-                f"{base}/api/auth/device/token",
-                json={
-                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                    "device_code": device_code,
-                },
-                timeout=30,
-            )
-        except Exception:
-            continue
-        if poll.status_code == 200:
+    def present(uri: str) -> str:
+        if opener is not None:
             try:
-                credential = poll.json()
-            except ValueError as error:
-                raise DeviceLoginError(
-                    "invalid_response", "Login completed with an invalid response."
-                ) from error
-            if "error" in credential or "token" not in credential:
-                raise DeviceLoginError(
-                    "invalid_response", "Login completed with an invalid response."
-                )
-            return credential
-        try:
-            error_code = poll.json().get("error", "")
-        except ValueError:
-            continue
-        if error_code == "authorization_pending":
-            continue
-        if error_code == "slow_down" or poll.status_code == 429:
-            wait = min(wait + 5, 60)
-            continue
-        if error_code == "access_denied":
-            raise DeviceLoginError("access_denied", "The login was denied in the browser.")
-        if error_code == "expired_token":
-            raise DeviceLoginError("expired_token", "The code expired. Run login again.")
-        raise DeviceLoginError("invalid_response", f"Login failed: {poll.text[:200]}")
+                opener(uri)
+            except Exception:
+                pass
+        return uri
+
+    credential = shared_device_login(
+        base_url,
+        _poster(http),
+        start_body={"label": label or default_label()},
+        prompt=_line_printer(printer or print),
+        present_uri=present,
+        sleeper=sleeper,
+        clock=clock,
+        timeout=int(timeout) if timeout is not None else None,
+        transient=TRANSIENT_ERRORS,
+    )
+    if not credential.get("token"):
+        raise DeviceLoginError("Login completed with an invalid response.", "invalid_response")
+    return credential

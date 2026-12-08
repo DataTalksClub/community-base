@@ -7,6 +7,9 @@ Wire (RFC 8628-shaped, flat `{"error": code}` errors, all slashless):
 - GET /api/auth/device/pending?user_code= -> session facts for the review page
 - POST /api/auth/device/approve -> session decision, admin only
 
+Every error carries the RFC 6749 `error_description` (the same text as the
+legacy `message` key); the shared CLI loop (`dtc_device_login`) shows it.
+
 Grants are single use: the first approved poll mints and consumes the
 grant; denied, expired, consumed and unknown grants are indistinguishable
 on the poll wire (`expired_token`), except a denial is reported once as
@@ -46,7 +49,9 @@ ATTEMPT_BUDGET = 5
 
 
 def _json_error(code: str, message: str, *, status: int = 400, headers=None) -> JsonResponse:
-    response = JsonResponse({"error": code, "message": message}, status=status)
+    response = JsonResponse(
+        {"error": code, "error_description": message, "message": message}, status=status
+    )
     for name, value in (headers or {}).items():
         response[name] = value
     return response
@@ -194,9 +199,22 @@ def device_token(request):
         user = locked.approved_by
         if user is None or not is_device_admin(user):
             _consume(locked)
-            return _json_error("access_denied", "The login was denied in the browser.")
+            return _json_error(
+                "access_denied",
+                "The approving account is no longer allowed to approve device logins.",
+            )
         label = locked.label
-        credential = mint_device_credential(user=user, label=label, request=request)
+        try:
+            with transaction.atomic():
+                credential = mint_device_credential(user=user, label=label, request=request)
+        except ValueError as error:
+            # Site minters refuse with a short, PII-free reason (for example
+            # missing scopes). Report it instead of a bare 500.
+            _consume(locked)
+            return _json_error(
+                "access_denied",
+                f"The approving account cannot get a CLI credential: {error}",
+            )
         _consume(locked)
     return JsonResponse(credential)
 
@@ -265,7 +283,11 @@ def device_approve(request):
         return _json_error("invalid_code", "That code is not waiting for confirmation.", status=404)
     if not is_device_admin(request.user):
         return JsonResponse(
-            {"error": "admin_only", "message": "Only admins can approve a device login."},
+            {
+                "error": "admin_only",
+                "error_description": "Only admins can approve a device login.",
+                "message": "Only admins can approve a device login.",
+            },
             status=403,
         )
     approve = payload.get("approve", True)

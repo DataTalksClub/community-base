@@ -298,13 +298,14 @@ wheels = [
 
 [[package]]
 name = "community-base"
-version = "0.5.44"
+version = "0.5.45"
 source = { editable = "." }
 dependencies = [
     { name = "apispec" },
     { name = "cryptography" },
     { name = "django" },
     { name = "django-allauth" },
+    { name = "dtc-shared-auth" },
     { name = "markdown" },
     { name = "nh3" },
     { name = "pyjwt" },
@@ -348,6 +349,7 @@ requires-dist = [
     { name = "django", specifier = ">=6.0,<6.1" },
     { name = "django-allauth", specifier = ">=65.10,<66" },
     { name = "django-q2", marker = "extra == 'django-q'", specifier = ">=1.9,<2" },
+    { name = "dtc-shared-auth", git = "https://github.com/DataTalksClub/auth?rev=06bee94a266aa4df87ae2f6df6a9fac6108d7859" },
     { name = "markdown", specifier = ">=3.10,<4" },
     { name = "nh3", specifier = ">=0.3,<1" },
     { name = "pydantic", marker = "extra == 'ai'", specifier = ">=2.11,<3" },
@@ -488,6 +490,11 @@ sdist = { url = "https://files.pythonhosted.org/packages/e0/4d/f332313098c1de1b2
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a7/5f/ed01f9a3cdffbd5a008556fc7b2a08ddb1cc6ace7effa7340604b1d16699/docstring_parser-0.18.0-py3-none-any.whl", hash = "sha256:b3fcbed555c47d8479be0796ef7e19c2670d428d72e96da63f3a40122860374b", size = 22484, upload-time = "2026-04-14T04:09:18.638Z" },
 ]
+
+[[package]]
+name = "dtc-shared-auth"
+version = "0.2.0"
+source = { git = "https://github.com/DataTalksClub/auth?rev=06bee94a266aa4df87ae2f6df6a9fac6108d7859#06bee94a266aa4df87ae2f6df6a9fac6108d7859" }
 
 [[package]]
 name = "h11"

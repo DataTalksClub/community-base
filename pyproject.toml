@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "community-base"
-version = "0.5.44"
+version = "0.5.45"
 description = "Shared Django apps for DataTalks.Club community sites"
 requires-python = ">=3.13"
 dependencies = [
@@ -17,6 +17,9 @@ dependencies = [
     "markdown>=3.10,<4",
     "nh3>=0.3,<1",
     "pyyaml>=6,<7",
+    # The CLI device-login loop shared with the DataOps and Dapier CLIs
+    # (DataTalksClub/auth, module dtc_device_login).
+    "dtc-shared-auth @ git+https://github.com/DataTalksClub/auth@06bee94a266aa4df87ae2f6df6a9fac6108d7859",
     # Kept in core dependencies alongside the ses_local extra because
     # DataTalksClub/website installs community-base without extras and its
     # core/mail_templates.py imports frontmatter without declaring
@@ -32,6 +35,9 @@ s3 = ["boto3>=1.42,<2"]
 
 [dependency-groups]
 dev = ["pytest>=8.4,<10", "pytest-django>=4.11,<5", "ruff>=0.12,<1"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["community_base"]

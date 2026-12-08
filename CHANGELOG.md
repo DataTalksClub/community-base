@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.45
+
+- CLI device login is one shared loop for every app (intake `3200b997`).
+  `community_base.device_login.device_login` now runs `dtc_device_login` from
+  DataTalksClub/auth (new dependency `dtc-shared-auth`, the module the DataOps
+  and Dapier CLIs use) through a requests/httpx adapter, so the `dtc` and `asl`
+  CLIs print the same prompt, raise the same concrete errors and retry
+  transient network failures the same way (connection/TLS errors and 5xx
+  answers; `network_error` after 20 consecutive failures).
+  `community_base.device_login.DeviceLoginError` is `dtc_device_login.DeviceLoginError`
+  (`message, code, description`). `device_login()` keeps its keyword API and adds
+  `sleeper=`/`clock=` for tests.
+- Device-login endpoints add the RFC `error_description` next to `message`.
+  A site minter that refuses with `ValueError` (for example DTC when the
+  approver lacks event or launch read access) now answers `access_denied` with
+  the reason instead of an HTTP 500, and its partial writes roll back.
+
 ## 0.5.44
 
 - Homework steps read the learner's draft with a plain routed query instead of

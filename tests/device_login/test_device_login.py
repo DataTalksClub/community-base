@@ -344,101 +344,201 @@ class FakeSession:
         return self.script.pop(0)
 
 
+class FakeClock:
+    """Deterministic clock/sleeper pair for the shared loop."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def run_login(script, **kwargs):
+    fake = FakeClock()
+    session = FakeSession(script)
+    kwargs.setdefault("printer", lambda line: None)
+    credential = device_login(
+        "https://example.com", session=session, sleeper=fake.sleep, clock=fake.time, **kwargs
+    )
+    return credential, session
+
+
+OFFER = {
+    "device_code": "cbdl_x",
+    "user_code": "BCDF-GHJK",
+    "verification_uri": "https://example.com/device",
+    "verification_uri_complete": "https://example.com/device?code=BCDF-GHJK",
+    "expires_in": 600,
+    "interval": 5,
+}
+
+
+def test_client_uses_shared_dtc_device_login_module():
+    import dtc_device_login
+
+    from community_base.device_login import client
+
+    assert client.DeviceLoginError is dtc_device_login.DeviceLoginError
+    assert client.shared_device_login is dtc_device_login.device_login
+
+
 def test_client_loop_happy_path():
-    offer = {
-        "device_code": "cbdl_x",
-        "user_code": "BCDF-GHJK",
-        "verification_uri": "https://example.com/device",
-        "verification_uri_complete": "https://example.com/device?code=BCDF-GHJK",
-        "expires_in": 600,
-        "interval": 0.01,
-    }
     printed = []
-    session = FakeSession(
+    opened = []
+    credential, session = run_login(
         [
-            FakeResponse(200, offer),
+            FakeResponse(200, OFFER),
             FakeResponse(400, {"error": "authorization_pending"}),
+            FakeResponse(200, {"token": "cb_staff_secret"}),
+        ],
+        label="agent@box",
+        printer=printed.append,
+        opener=opened.append,
+    )
+    assert credential == {"token": "cb_staff_secret"}
+    assert any("Confirm this code:  BCDF-GHJK" in line for line in printed)
+    assert any("https://example.com/device?code=BCDF-GHJK" in line for line in printed)
+    assert not any("cbdl_x" in line for line in printed)
+    assert opened == ["https://example.com/device?code=BCDF-GHJK"]
+    assert session.posts[0] == ("https://example.com/api/auth/device", {"label": "agent@box"})
+    assert [url for url, _ in session.posts[1:]] == [
+        "https://example.com/api/auth/device/token",
+        "https://example.com/api/auth/device/token",
+    ]
+    assert session.posts[1][1] == {
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "device_code": "cbdl_x",
+    }
+
+
+def test_client_loop_denied_and_expired_use_server_description():
+    with pytest.raises(DeviceLoginError) as denied:
+        run_login(
+            [
+                FakeResponse(200, OFFER),
+                FakeResponse(
+                    400,
+                    {
+                        "error": "access_denied",
+                        "error_description": "The approving account cannot get a CLI "
+                        "credential: approver needs event management read access",
+                    },
+                ),
+            ]
+        )
+    assert denied.value.code == "access_denied"
+    assert str(denied.value) == (
+        "The login was denied in the browser. The approving account cannot get a CLI "
+        "credential: approver needs event management read access."
+    )
+    with pytest.raises(DeviceLoginError) as expired:
+        run_login([FakeResponse(200, OFFER), FakeResponse(400, {"error": "expired_token"})])
+    assert expired.value.code == "expired_token"
+    assert str(expired.value) == "The code expired. Run login again."
+
+
+class FlakySession(FakeSession):
+    def post(self, url, json=None, timeout=None):
+        self.posts.append((url, json))
+        item = self.script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+def test_client_loop_retries_transient_network_errors():
+    import requests
+
+    fake = FakeClock()
+    session = FlakySession(
+        [
+            requests.ConnectionError("TLS handshake timeout"),
+            FakeResponse(200, OFFER),
+            OSError("Network is unreachable"),
+            FakeResponse(502, {}),
+            requests.Timeout("read timed out"),
             FakeResponse(200, {"token": "cb_staff_secret"}),
         ]
     )
     credential = device_login(
         "https://example.com",
-        label="agent@box",
-        timeout=30,
-        printer=printed.append,
         session=session,
+        printer=lambda line: None,
+        sleeper=fake.sleep,
+        clock=fake.time,
     )
     assert credential == {"token": "cb_staff_secret"}
-    assert any("BCDF-GHJK" in line for line in printed)
-    assert any("https://example.com/device?code=BCDF-GHJK" in line for line in printed)
-    assert not any("cbdl_x" in line for line in printed)
-    assert [url for url, _ in session.posts] == [
-        "https://example.com/api/auth/device",
-        "https://example.com/api/auth/device/token",
-        "https://example.com/api/auth/device/token",
-    ]
 
 
-def test_client_loop_denied_and_expired():
-    offer = {
-        "device_code": "cbdl_x",
-        "user_code": "BCDF-GHJK",
-        "verification_uri": "https://example.com/device",
-        "expires_in": 600,
-        "interval": 0.01,
-    }
-    with pytest.raises(DeviceLoginError) as denied:
-        device_login(
-            "https://example.com",
-            printer=lambda line: None,
-            session=FakeSession(
-                [FakeResponse(200, offer), FakeResponse(400, {"error": "access_denied"})]
-            ),
-        )
-    assert denied.value.code == "access_denied"
-    with pytest.raises(DeviceLoginError) as expired:
-        device_login(
-            "https://example.com",
-            printer=lambda line: None,
-            session=FakeSession(
-                [FakeResponse(200, offer), FakeResponse(400, {"error": "expired_token"})]
-            ),
-        )
-    assert expired.value.code == "expired_token"
+def test_client_loop_treats_httpx_transport_errors_as_transient():
+    httpx = pytest.importorskip("httpx")
+    from community_base.device_login.client import TRANSIENT_ERRORS
+
+    assert httpx.TransportError in TRANSIENT_ERRORS
 
 
-def test_client_loop_timeout(monkeypatch):
-    import time
+def test_client_loop_gives_up_with_network_error():
+    import requests
 
-    clock = [100.0]
-
-    def fake_monotonic():
-        clock[0] += 50.0
-        return clock[0]
-
-    monkeypatch.setattr(time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(time, "sleep", lambda _: None)
-
-    offer = {
-        "device_code": "cbdl_x",
-        "user_code": "BCDF-GHJK",
-        "verification_uri": "https://example.com/device",
-        "expires_in": 1,
-        "interval": 0.01,
-    }
+    fake = FakeClock()
+    session = FlakySession([FakeResponse(200, OFFER)] + [requests.ConnectionError("down")] * 20)
     with pytest.raises(DeviceLoginError) as exc_info:
         device_login(
             "https://example.com",
-            timeout=1,
+            session=session,
             printer=lambda line: None,
-            session=FakeSession(
-                [
-                    FakeResponse(200, offer),
-                    FakeResponse(400, {"error": "authorization_pending"}),
-                ]
-            ),
+            sleeper=fake.sleep,
+            clock=fake.time,
+        )
+    assert exc_info.value.code == "network_error"
+    assert "Gave up after 20 failed polls" in str(exc_info.value)
+    assert "ConnectionError: down" in str(exc_info.value)
+
+
+def test_client_loop_rejects_credential_without_token():
+    with pytest.raises(DeviceLoginError) as exc_info:
+        run_login([FakeResponse(200, OFFER), FakeResponse(200, {"ok": True})])
+    assert exc_info.value.code == "invalid_response"
+
+
+def test_client_loop_timeout():
+    offer = dict(OFFER, expires_in=10)
+    pending = FakeResponse(400, {"error": "authorization_pending"})
+    with pytest.raises(DeviceLoginError) as exc_info:
+        run_login(
+            [FakeResponse(200, offer)] + [pending] * 10,
+            timeout=1,
         )
     assert exc_info.value.code == "timeout"
+
+
+def test_poll_reports_minter_refusal_reason(admin_user, settings):
+    client = Client()
+    offer = start_grant(client)
+    client.force_login(admin_user)
+    assert approve(client, offer["user_code"]).status_code == 200
+    settings.COMMUNITY_BASE = {
+        **getattr(settings, "COMMUNITY_BASE", {}),
+        "DEVICE_LOGIN_TOKEN_MINTER": "tests.device_login.test_device_login.refusing_minter",
+    }
+    response = poll(Client(), offer["device_code"])
+    assert response.status_code == 400
+    body = response.json()
+    assert body["error"] == "access_denied"
+    assert body["error_description"] == (
+        "The approving account cannot get a CLI credential: approver needs launch access"
+    )
+    assert not DeviceGrant.objects.filter(pk__isnull=False).exists()
+
+
+def refusing_minter(*, user, label, request):
+    raise ValueError("approver needs launch access")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes; Windows ACLs have portable storage tests")
