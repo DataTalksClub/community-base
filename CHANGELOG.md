@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.44
+
+- Homework steps read the learner's draft with a plain routed query instead of
+  `exists()` plus `get_or_create` (whose lookup always goes to the write
+  database), and a save no longer reads the draft back after its
+  revision-checked `UPDATE` (DTC intake `df83d0ef`). A save is now one draft read
+  and one write. Every save checks the draft it read against the posted
+  revision and token and re-reads the write database when they differ, so a
+  lagging read replica can never drop a saved answer. `save_answer` and
+  `save_final_fields` accept the already-read `draft=`.
+
 ## 0.5.43
 
 - Pool HTTPS/TLS connections across Relay clients via a fork-safe process-wide

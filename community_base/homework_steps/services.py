@@ -5,7 +5,7 @@ import re
 
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
-from django.db import transaction
+from django.db import router, transaction
 from django.utils import timezone
 
 from community_base.homework_steps.models import HomeworkDraft
@@ -92,8 +92,27 @@ def _bounded(data):
         raise ValidationError("The saved answers are too large.")
 
 
-def get_or_seed_draft(user, assignment):
-    """Prefill edits once; subsequent reads never overwrite an in-progress answer."""
+def find_draft(user, assignment):
+    """The learner's draft, or ``None``, as a plain routed read.
+
+    A site with a database router may answer this from a read replica; every
+    write path below checks what it read against the posted revision and
+    token and re-reads the primary when they differ.
+    """
+
+    try:
+        return HomeworkDraft.objects.get(user=user, assignment_key=assignment.key)
+    except HomeworkDraft.DoesNotExist:
+        return None
+
+
+def get_or_seed_draft(user, assignment, *, found=None, fresh=False):
+    """Prefill edits once; subsequent reads never overwrite an in-progress answer.
+
+    ``found`` is a draft the caller already read with :func:`find_draft`.
+    ``fresh`` skips the routed read and asks the write database, which
+    ``get_or_create`` always does.
+    """
 
     validate_assignment(assignment)
     accepted_answers = (
@@ -117,6 +136,12 @@ def get_or_seed_draft(user, assignment):
         if key in {f.key for f in assignment.final_fields}
     }
     _bounded({"answers": answers, "final_fields": fields})
+    if found is not None:
+        return found
+    if not fresh:
+        found = find_draft(user, assignment)
+        if found is not None:
+            return found
     draft, _created = HomeworkDraft.objects.get_or_create(
         user=user,
         assignment_key=assignment.key,
@@ -125,27 +150,61 @@ def get_or_seed_draft(user, assignment):
     return draft
 
 
+def matches(draft, revision, token=None):
+    """Whether ``draft`` is the version a save of ``revision``/``token`` applies to.
+
+    Every save increments the revision and a re-created draft has a new
+    token, so a draft that matches both holds exactly the primary's row the
+    revision-checked ``UPDATE`` will accept.
+    """
+
+    return draft.revision == revision and (token is None or str(draft.token) == str(token))
+
+
+def draft_for_write(user, assignment, *, revision, token=None, draft=None):
+    """The draft a save merges into: the routed read when current, else the primary's."""
+
+    draft = get_or_seed_draft(user, assignment, found=draft)
+    if matches(draft, revision, token):
+        return draft
+    return get_or_seed_draft(user, assignment, fresh=True)
+
+
+def refresh_from_primary(draft):
+    """Reload ``draft`` from the write database, so a conflict shows its latest state."""
+
+    draft.refresh_from_db(using=router.db_for_write(HomeworkDraft, instance=draft))
+    return draft
+
+
 def _save(draft, revision, *, answers=None, final_fields=None):
     updated_answers = draft.answers if answers is None else answers
     updated_fields = draft.final_fields if final_fields is None else final_fields
     _bounded({"answers": updated_answers, "final_fields": updated_fields})
+    saved_at = timezone.now()
     updated = HomeworkDraft.objects.filter(pk=draft.pk, revision=revision).update(
         answers=updated_answers,
         final_fields=updated_fields,
         revision=revision + 1,
-        saved_at=timezone.now(),
+        saved_at=saved_at,
     )
     if not updated:
         raise DraftConflict
-    return HomeworkDraft.objects.get(pk=draft.pk)
+    # The UPDATE matched this pk at this revision, so the row now holds exactly
+    # these values; no read-back round trip is needed.
+    draft.answers = updated_answers
+    draft.final_fields = updated_fields
+    draft.revision = revision + 1
+    draft.saved_at = saved_at
+    return draft
 
 
-def save_answer(user, assignment, *, question_key, answer, revision, token=None):
+def save_answer(user, assignment, *, question_key, answer, revision, token=None, draft=None):
     question = next((q for q in assignment.questions if q.key == question_key), None)
     if question is None:
         raise ValidationError("Unknown question.")
     validate_answer(question, answer)
-    draft = get_or_seed_draft(user, assignment)
+    draft = draft_for_write(user, assignment, revision=revision, token=token, draft=draft)
     if token is not None and str(draft.token) != str(token):
         raise DraftConflict
     answers = dict(draft.answers)
@@ -156,12 +215,12 @@ def save_answer(user, assignment, *, question_key, answer, revision, token=None)
     return _save(draft, revision, answers=answers)
 
 
-def save_final_fields(user, assignment, *, values, revision, token=None):
+def save_final_fields(user, assignment, *, values, revision, token=None, draft=None):
     if set(values) != {field.key for field in assignment.final_fields}:
         raise ValidationError("Unknown final field.")
     for field in assignment.final_fields:
         validate_final_field(field, values[field.key])
-    draft = get_or_seed_draft(user, assignment)
+    draft = draft_for_write(user, assignment, revision=revision, token=token, draft=draft)
     if token is not None and str(draft.token) != str(token):
         raise DraftConflict
     return _save(draft, revision, final_fields=values)
