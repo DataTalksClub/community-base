@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.46
+
+- Staff can send one service announcement to everyone registered for an event, a
+  series or a cohort (intake `5e92fca7`). A site supplies the audience through
+  `SERVICE_ANNOUNCEMENT_ADAPTER`; Studio gets compose, preview, draft and
+  delivery pages under Mail, Announcements.
+- An announcement reaches Relay as one immutable batch (intake `5166aaf2`).
+  Queueing freezes the audience and records one durable delivery per recipient
+  with no delivery job, and the submission job sends exactly those rows in one
+  `POST /api/transient-recipient-lists/transactional-send` under the stable key
+  `sa:<announcement id>`. A retry is a replay at Relay, never a second send.
+  Before this correction the first draft sent one transactional mail job per
+  recipient and marked recipients Sent before Relay had been contacted.
+  `tests/mail/test_service_announcements_batch.py` fails seven ways on that
+  draft.
+- Studio shows what Relay reports for an announcement, not local acceptance. A
+  recipient counts as sent once Relay holds a message for them and as delivered
+  only once Relay says so; a submission Relay never accepted is shown as failed
+  with the job's error.
+- `community_base.mail.batch` is the reusable half: `send(..., enqueue=False)`
+  records a delivery without its job, `build_batch` freezes pending deliveries
+  into one submission and `submit_batch` sends it. New settings `RELAY_AUDIENCE`
+  and `RELAY_CLIENT` name the Relay scope every batch request carries. A batch
+  cannot pin a template version and does not call `MAIL_SEND_RECORDER`.
+- Course events reconcile into their `EventSeries` idempotently through
+  `community_base.events.series_sync`, and `community_base.events.reminder_engine`
+  runs AISL's 24 hour and 20 minute reminder cycle behind a site adapter.
+- Migration `cb_mail.0007` adds the announcement submission job, Relay's
+  acceptance time and the `suppressed` announcement status.
+
 ## 0.5.45
 
 - CLI device login is one shared loop for every app (intake `3200b997`).

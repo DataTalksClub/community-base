@@ -134,7 +134,8 @@ These rules are checked by tests inside the package (`tests/test_boundaries.py`,
    `CONTENT_SYNC_HTTP_TIMEOUT`, `CONTENT_SYNC_MAX_ARCHIVE_BYTES`,
    `CONTENT_SYNC_MEDIA_BACKEND`, `CONTENT_SYNC_S3_BUCKET`, `CONTENT_SYNC_S3_PREFIX`,
    `CONTENT_SYNC_S3_PUBLIC_URL`, `CONTENT_SYNC_S3_REGION`,
-`RELAY_API_KEY`, `RELAY_WEBHOOK_SECRET`, `STUDIO_TITLE`, `STUDIO_AUDIT_WRITER`,
+`RELAY_API_KEY`, `RELAY_AUDIENCE`, `RELAY_CLIENT`, `RELAY_WEBHOOK_SECRET`,
+`SERVICE_ANNOUNCEMENT_ADAPTER`, `STUDIO_TITLE`, `STUDIO_AUDIT_WRITER`,
 `STUDIO_AUTHORIZER` and `USER_TAGS_ACCESSOR`.
    Mail also declares `MAIL_PREFERENCE_RESOLVER`, `MAIL_SEND_RECORDER`,
    `MAIL_TEMPLATE_OVERRIDE_LOADER`, `MAIL_UNSUBSCRIBE_URL_BUILDER` and
@@ -413,6 +414,20 @@ domain service (in a transaction)
   -> on commit: community_base.jobs submits a Relay task (idempotency_key)
   -> Relay renders template <purpose> version N, sends, posts callbacks
   -> community_base.mail.callbacks updates EmailDelivery projection (monotonic)
+```
+
+Sending to an audience (`relay` backend, one batch):
+
+```
+domain service (in a transaction)
+  -> community_base.mail.send(..., enqueue=False) per recipient: EmailDelivery(pending), no job
+  -> on commit: community_base.jobs submits one job for the whole batch
+  -> job handler: community_base.mail.batch.submit_batch
+       -> one POST /api/transient-recipient-lists/transactional-send
+          with every member keyed "<batch key>:<member key>"
+       -> Relay creates one message per member; a key it holds is a replay, not a second send
+       -> the answer moves each member to queued or suppressed with Relay's reason
+  -> callbacks and reconciliation reach each member by the same key, as for any delivery
 ```
 
 Sending an email (`ses_local` backend, AISL until D13):

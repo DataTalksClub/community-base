@@ -3,6 +3,8 @@
 `community_base.mail.send()` records one durable logical delivery and one job inside the caller's
 transaction. It requires `purpose`, recipient address, JSON context and an idempotency key. Exact
 replays return the original delivery; changed work under the same key raises `MailConflict`.
+`send(..., enqueue=False)` records the delivery without its job; the caller then owns the
+submission, which is what a batch does.
 
 The projection states are `pending`, `queued`, `leased`, `provider_accepted`, `delivered`,
 `retryable`, `ambiguous`, `suppressed`, `dead`, `hard_bounced` and `complained`. Provider acceptance
@@ -36,6 +38,68 @@ delivery-level `sender` wins over the `SES_FROM_EMAIL` runtime setting. The back
 declares `AWS_SES_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `SES_FROM_EMAIL` in the
 runtime configuration registry. SES event ingress remains site-owned. Phase 6 removes this backend
 after AISL templates and delivery move to Relay.
+
+## Batches
+
+An audience is never sent to one recipient at a time. `community_base.mail.batch` submits many
+recipients to Relay in one request, and no member gets a delivery job.
+
+- `send(..., enqueue=False)` records each member as a `pending` delivery.
+- `build_batch(deliveries, idempotency_key=..., name=...)` freezes them. Every member must be
+  pending, must render one template with one category, one sender and one version, carries no
+  `cc`, `bcc` or `reply_to`, and must already be keyed `<batch key>:<member key>`. Each member's
+  context is what the deliver job would have passed to the backend, so `MAIL_CONTEXT_RESOLVER`
+  reaches batch members too.
+- `submit_batch(batch)` hands the batch to the selected backend.
+
+The `relay` backend calls `POST /api/transient-recipient-lists/transactional-send`, Relay's bulk
+contract for an explicit recipient snapshot. Relay stores each message under
+`<batch key>:<member key>`; that key is the `client_reference` in its callbacks and in
+reconciliation, so batch members are reached through the projection every other delivery uses.
+Resubmitting a batch is a replay: Relay counts the members it already holds and sends none twice.
+A value equal across the batch travels in the shared `context`, the rest as member `metadata`, so
+each member renders with exactly the context it was built with.
+
+The answer is Relay's own account of the batch, by member key. A member Relay queued becomes
+`queued`; one Relay skipped becomes `suppressed` with Relay's reason. Nothing else moves a member
+out of `pending`: a failed submission raises, the job retries or dies, and the rows stay as they
+were, so the same batch can be submitted again once the cause is fixed.
+
+- `RELAY_AUDIENCE`, `RELAY_CLIENT`: the scope every batch request must name. Both are required at
+  submission time; a missing one fails the job with `relay_batch_not_configured` before any
+  request.
+- A batch cannot pin a template version: Relay renders the template's latest published version.
+  Reconciliation records on each member the version Relay used.
+- A batch does not call `MAIL_SEND_RECORDER`. Relay's answer carries no per-member render, and
+  the delivery projection is the record.
+- The request waits up to 60 seconds, because Relay renders and stores every member inside it.
+
+The `memory` backend records one `MemoryBatch` in its `outbox` per batch. A backend without
+`deliver_batch` cannot submit one, and `submit_batch` raises `ImproperlyConfigured`.
+
+## Service announcements
+
+`community_base.mail.announcements` sends a staff-authored message to everyone registered for an
+event, a series or a cohort. A site supplies the audience through `SERVICE_ANNOUNCEMENT_ADAPTER`,
+an object with `resolve_audience(scope_type, scope_id, audience_mode)` returning a
+`ResolvedAudience`.
+
+Queueing freezes the audience: one `ServiceAnnouncementRecipient` and one durable delivery per
+recipient, deduplicated by address, with consent decided by `MAIL_PREFERENCE_RESOLVER` at that
+moment. A recipient the resolver cannot classify stops the queue before anything is written. The
+submission job then sends the frozen rows as one batch keyed `sa:<announcement id>`, with member
+keys `sa:<announcement id>:<digest of address>`. The adapter is not consulted again, so what is
+queued is exactly what is submitted.
+
+Studio displays what Relay reports, never local acceptance. `summarize_announcements` counts the
+delivery projection in one query: a recipient is sent once Relay holds a message for them and
+delivered only once Relay says so. `ServiceAnnouncement.status` and its counts are a snapshot from
+the last time the package wrote the row, which is why views read the summary instead. A submission
+Relay never accepted is shown as failed with the job's error, and an audience nobody could receive
+is `suppressed`.
+
+The site must publish the announcement purpose as a transactional template in its Relay catalog
+before the flow is enabled; the package creates no template.
 
 ## Runtime settings
 
