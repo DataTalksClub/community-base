@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import os
 from unittest.mock import patch
 
@@ -230,3 +231,30 @@ def test_explicit_transport_bypasses_shared_pool():
     client = RelayClient(BASE_URL, API_KEY, transport=custom)
     assert client.transport is custom
     assert client.transport is not default_transport()
+
+
+def test_request_keeps_the_keyword_set_a_site_wrapper_forwards():
+    """`_request` is replaced by a site, so its keyword set is a seam.
+
+    DataTalksClub/website installs `core.relay_diagnostics._request_with_error_details`
+    in `core.apps.ready`; it accepts exactly these keywords and forwards them.
+    A new keyword here raises TypeError on that site, whatever this package's
+    own tests say. Add one only together with that wrapper.
+    """
+    parameters = inspect.signature(RelayClientBase._request).parameters
+    kinds = {
+        name: parameter.kind
+        for name, parameter in parameters.items()
+        if name not in {"self", "method", "path", "payload"}
+    }
+
+    assert list(parameters) == [
+        "self",
+        "method",
+        "path",
+        "payload",
+        "expected",
+        "params",
+        "error_response",
+    ]
+    assert all(kind is inspect.Parameter.KEYWORD_ONLY for kind in kinds.values())

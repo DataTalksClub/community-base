@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -39,7 +40,6 @@ BATCH_SEND_PATH = "/api/transient-recipient-lists/transactional-send"
 # client default sizes a single send; a cohort-sized audience needs longer, and
 # Relay's own web workers are killed at 60 seconds, so nothing is gained beyond.
 BATCH_TIMEOUT_SECONDS = 60
-
 MESSAGE_STATUSES = frozenset(
     {
         "queued",
@@ -247,13 +247,14 @@ class RelayMailClient(RelayClientBase):
         }
         if sender_id:
             payload["from_email"] = sender_id
-        document = self._request(
-            "POST",
-            BATCH_SEND_PATH,
-            payload,
-            expected={202},
-            timeout_seconds=BATCH_TIMEOUT_SECONDS,
-        )
+        # The longer wait belongs to this request alone: a shallow copy keeps
+        # the transport and leaves a client the caller may share untouched.
+        # `_request` takes no new keyword here on purpose. A site replaces that
+        # method with a fixed-signature wrapper (DataTalksClub/website,
+        # core/relay_diagnostics.py), and an extra keyword raises there.
+        requester = copy(self)
+        requester.timeout_seconds = BATCH_TIMEOUT_SECONDS
+        document = requester._request("POST", BATCH_SEND_PATH, payload, expected={202})
         return _parse_batch(
             document,
             template_key=key,

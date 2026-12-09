@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 import requests
 
+from community_base.kernel.relay import RelayClientBase
 from community_base.mail.relay import (
     BATCH_SEND_PATH,
     BATCH_TIMEOUT_SECONDS,
@@ -77,6 +78,43 @@ def test_send_batch_is_one_request_in_relay_list_send_shape():
         ],
         "from_email": "courses",
     }
+
+
+def test_the_batch_request_goes_through_a_site_wrapper_of_request():
+    """DataTalksClub/website replaces `RelayClientBase._request` at startup.
+
+    Its diagnostics wrapper (`core/relay_diagnostics.py`) forwards a fixed set
+    of keywords. Found by running this flow under the site's real settings: the
+    first version passed a new keyword here and raised TypeError on the site.
+    """
+    original = RelayClientBase._request
+    seen = {}
+
+    def site_wrapper(
+        self, method, path, payload=None, *, expected, params=None, error_response=None
+    ):
+        seen["timeout"] = self.timeout_seconds
+        seen["is_shared_client"] = self is shared
+        return original(
+            self,
+            method,
+            path,
+            payload,
+            expected=expected,
+            params=params,
+            error_response=error_response,
+        )
+
+    shared = _client(FakeRelay())
+    shared.timeout_seconds = 15
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(RelayClientBase, "_request", site_wrapper)
+        result = _send(shared)
+
+    assert result.enqueued == ("member-0", "member-1", "member-2")
+    assert seen == {"timeout": BATCH_TIMEOUT_SECONDS, "is_shared_client": False}
+    # The caller's client is as it was.
+    assert shared.timeout_seconds == 15
 
 
 def test_without_a_name_the_batch_key_names_the_list_and_no_sender_is_sent():
