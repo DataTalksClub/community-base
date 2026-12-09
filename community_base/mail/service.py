@@ -36,7 +36,14 @@ def send(
     extra: Mapping[str, Any] | None = None,
     *,
     using: str = DEFAULT_DB_ALIAS,
+    enqueue: bool = True,
 ) -> EmailDelivery:
+    """Record one durable logical delivery inside the caller's transaction.
+
+    `enqueue=False` records it without its own `cb_mail.deliver` job. The caller
+    then owns the submission, which is what a batch does: its members travel to
+    Relay together and no delivery job is queued per recipient.
+    """
     if not connections[using].in_atomic_block:
         raise MailError("durable mail requires an active transaction")
     _validate_identifier("purpose", purpose, 128)
@@ -81,7 +88,7 @@ def send(
     allowed, reason = _preference_decision(decision)
     delivery_id = uuid.uuid4()
     job = None
-    if allowed:
+    if allowed and enqueue:
         try:
             job, _ = dispatch_after_commit(
                 "cb_mail.deliver",

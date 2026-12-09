@@ -2,12 +2,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 
 from community_base.jobs.runner import PermanentJobError, RetryableJobError
+from community_base.kernel.conf import require
 from community_base.kernel.hooks import configured_callable
+from community_base.mail.batch import (
+    BatchResult,
+    MailBatch,
+    SkippedMember,
+    apply_batch_result,
+    split_context,
+)
 from community_base.mail.models import EmailDelivery
-from community_base.mail.relay import RelayMailClient, RelayMailError, configured_client
+from community_base.mail.relay import BatchMember as RelayBatchMember
+from community_base.mail.relay import (
+    RelayMailClient,
+    RelayMailError,
+    configured_client,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +76,55 @@ def deliver(delivery: EmailDelivery, context) -> None:
         delivery.external_message_id = result.message_id
         if recorder is not None:
             recorder(delivery, rendered, result)
+
+
+def deliver_batch(batch: MailBatch) -> BatchResult:
+    """Submit the whole batch in one request and record only what Relay answers.
+
+    A failure leaves every member pending. Member keys are stable, so a retry
+    is a replay at Relay rather than a second send, and the batch can also be
+    submitted again by hand once the cause is fixed. Nothing but Relay's own
+    answer or callbacks ever move a member out of pending.
+    """
+    context, metadata = split_context(batch)
+    reference = batch.members[0].delivery
+    try:
+        scope = (require("RELAY_AUDIENCE"), require("RELAY_CLIENT"))
+    except ImproperlyConfigured as error:
+        raise PermanentJobError("relay_batch_not_configured") from error
+    try:
+        result = configured_client().send_batch(
+            audience=scope[0],
+            client=scope[1],
+            template_key=reference.template_key,
+            idempotency_key=batch.idempotency_key,
+            context=context,
+            members=[
+                RelayBatchMember(
+                    member.member_key, member.delivery.recipient_email, metadata[index]
+                )
+                for index, member in enumerate(batch.members)
+            ],
+            sender_id=reference.sender_id,
+            name=batch.name,
+        )
+    except RelayMailError as error:
+        if error.retryable or error.ambiguous or error.code.startswith("malformed"):
+            # Asking again is safe, because stable keys make it a replay, and
+            # it is the only way to learn what Relay holds.
+            raise RetryableJobError("relay_mail_unavailable") from error
+        # Relay refused the batch before creating anything. The members stay
+        # pending: once the cause is fixed the same batch can be submitted.
+        raise PermanentJobError("relay_mail_rejected") from error
+    settled = BatchResult(
+        enqueued=result.enqueued,
+        skipped=tuple(
+            SkippedMember(item.member_key, item.reason, item.message_id) for item in result.skipped
+        ),
+        replayed_count=result.replayed_count,
+    )
+    apply_batch_result(batch, settled)
+    return settled
 
 
 def _update(delivery: EmailDelivery, state: str, reason_code: str) -> None:
