@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from community_base.mail.relay import BATCH_SEND_PATH
+
 
 @dataclass
 class FakeResponse:
@@ -76,6 +78,11 @@ class FakeRelay:
         self.verification_tokens = {}
         self.verification_sends = []
         self.subscription_changes = []
+        # Batches answered, in order. `batch_suppressed` maps an address to the
+        # reason Relay skips it for, as a hard bounce or complaint would.
+        self.batches = []
+        self.batch_scopes = {}
+        self.batch_suppressed = {}
         self._next_contact_id = 0
 
     @property
@@ -119,6 +126,8 @@ class FakeRelay:
             return FakeResponse(200, {"status": "ready", "service": "relay"})
         if method == "POST" and path == "/api/transactional/send":
             return self._send(payload)
+        if method == "POST" and path == BATCH_SEND_PATH:
+            return self._send_batch(payload)
         if method == "GET" and path == "/api/transactional/messages":
             return FakeResponse(200, {"messages": list(self.messages.values())})
         if method == "GET" and path == "/api/transactional/templates":
@@ -219,6 +228,78 @@ class FakeRelay:
             202,
             {"message": copy.deepcopy(message), "idempotent_replay": False, "enqueued": True},
         )
+
+    def _send_batch(self, payload):
+        scope, error = self._scope(payload, require_email=False)
+        if error:
+            return error
+        key = payload["idempotency_key"]
+        audience, client = scope["audience"], scope["client"]
+        if self.batch_scopes.setdefault(key, (audience, client)) != (audience, client):
+            return FakeResponse(409, {"error": {"code": "idempotency_conflict"}})
+        skipped = []
+        created = 0
+        enqueued = 0
+        new_skipped = 0
+        replayed = 0
+        for member in payload["members"]:
+            source_key = member["source_object_key"]
+            existing_id = self.idempotency_keys.get(f"{key}:{source_key}")
+            if existing_id is not None:
+                # Relay reports a member it skipped before again on replay.
+                replayed += 1
+                if self.messages[existing_id]["status"] == "suppressed":
+                    skipped.append(self._skipped_member(existing_id, source_key))
+                continue
+            created += 1
+            reason = self.batch_suppressed.get(member["email"], "")
+            message_id = str(uuid.uuid4())
+            self.messages[message_id] = {
+                "id": message_id,
+                "email": member["email"],
+                "status": "suppressed" if reason else "queued",
+                "template_key": payload["template_key"],
+                "template_version": 1,
+                "idempotency_key": f"{key}:{source_key}",
+                "client_reference": f"{key}:{source_key}",
+                "reason_code": reason,
+                "updated_at": datetime.now().astimezone().isoformat(),
+            }
+            self.idempotency_keys[f"{key}:{source_key}"] = message_id
+            if reason:
+                new_skipped += 1
+                skipped.append(self._skipped_member(message_id, source_key))
+            else:
+                enqueued += 1
+        self.batches.append(copy.deepcopy(payload))
+        return FakeResponse(
+            202,
+            {
+                "transient_recipient_list": {
+                    "key": payload["list"]["key"],
+                    "name": payload["list"]["name"],
+                    "member_count": len(payload["members"]),
+                    "active_member_count": len(payload["members"]),
+                },
+                "template_key": payload["template_key"],
+                "idempotency_key": key,
+                "created_count": created,
+                "enqueued_count": enqueued,
+                "skipped_count": new_skipped,
+                "idempotent_replay_count": replayed,
+                "skipped": skipped,
+            },
+        )
+
+    def _skipped_member(self, message_id, source_key):
+        message = self.messages[message_id]
+        return {
+            "message_id": message_id,
+            "contact_id": 1,
+            "email": message["email"],
+            "source_object_key": source_key,
+            "reason": message["reason_code"],
+        }
 
     def suppress_next(self, reason="hard_bounce"):
         self.next_response = FakeResponse(

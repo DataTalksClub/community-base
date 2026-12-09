@@ -111,6 +111,7 @@ class RelayClientBase:
         expected: set[int],
         params: dict[str, str] | None = None,
         error_response: Callable[[int | None, dict | None], RuntimeError | None] | None = None,
+        timeout_seconds: int | None = None,
     ) -> dict:
         headers = {
             "Accept": "application/json",
@@ -121,7 +122,8 @@ class RelayClientBase:
         request_kwargs: dict[str, object] = {
             "headers": headers,
             "json": payload,
-            "timeout": self.timeout_seconds,
+            # One request that does more work than a single call may ask for longer.
+            "timeout": timeout_seconds if timeout_seconds is not None else self.timeout_seconds,
         }
         if params is not None:
             request_kwargs["params"] = params

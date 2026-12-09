@@ -12,9 +12,8 @@ from django.db import DEFAULT_DB_ALIAS, connections
 from community_base.jobs.dispatch import DispatchConflict, dispatch_after_commit
 from community_base.kernel.conf import get
 from community_base.kernel.hooks import resolve
+from community_base.mail.idempotency import IDEMPOTENCY_PATTERN
 from community_base.mail.models import EmailDelivery
-
-IDEMPOTENCY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 
 
 class MailError(RuntimeError):

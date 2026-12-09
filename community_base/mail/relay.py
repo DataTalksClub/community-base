@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
+
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 
 from community_base.kernel.conf import get
 from community_base.kernel.context import is_safe_external_context_id
@@ -25,8 +30,15 @@ from community_base.kernel.relay import (
 from community_base.kernel.relay import (
     _json_object as _json_object,
 )
+from community_base.mail.idempotency import IDEMPOTENCY_PATTERN
 from community_base.mail.relay_options import recipient_options
 from community_base.mail.template_keys import TEMPLATE_KEY_PATTERN as TEMPLATE_KEY_PATTERN
+
+BATCH_SEND_PATH = "/api/transient-recipient-lists/transactional-send"
+# Relay renders and stores every member of a batch inside the one request. The
+# client default sizes a single send; a cohort-sized audience needs longer, and
+# Relay's own web workers are killed at 60 seconds, so nothing is gained beyond.
+BATCH_TIMEOUT_SECONDS = 60
 
 MESSAGE_STATUSES = frozenset(
     {
@@ -82,6 +94,38 @@ class RelayMessage:
     updated_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class BatchMember:
+    """One recipient of a bulk submission.
+
+    `member_key` is Relay's `source_object_key`. Relay stores each message under
+    `<idempotency_key>:<member_key>`, so a stable key turns a retry of the same
+    batch into a replay instead of a second send. `metadata` reaches only this
+    member's template context.
+    """
+
+    member_key: str
+    email: str
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class RelaySkippedMember:
+    member_key: str
+    reason: str
+    message_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RelayBatchResult:
+    """Relay's own account of one bulk submission, by member key."""
+
+    idempotency_key: str
+    enqueued: tuple[str, ...]
+    skipped: tuple[RelaySkippedMember, ...]
+    replayed_count: int
+
+
 class RelayMailClient(RelayClientBase):
     error_class = RelayMailError
 
@@ -131,6 +175,91 @@ class RelayMailClient(RelayClientBase):
         ):
             raise RelayMailError("malformed_send_response")
         return RelaySendResult(message_id, status, version, replay)
+
+    def send_batch(
+        self,
+        *,
+        audience: str,
+        client: str,
+        template_key: str,
+        idempotency_key: str,
+        context: Mapping[str, Any],
+        members: Sequence[BatchMember],
+        sender_id: str = "",
+        name: str = "",
+    ) -> RelayBatchResult:
+        """Submit every member to Relay as one immutable batch.
+
+        This is Relay's bulk contract for an explicit recipient snapshot: one
+        request, one shared transactional template, one message per member. A
+        member whose `idempotency_key:member_key` Relay already holds is counted
+        as a replay and is never sent twice. An invalid argument raises
+        `ValueError` before any request; raised errors carry no recipient data.
+        """
+        key = _template_key(template_key)
+        if not isinstance(idempotency_key, str) or not IDEMPOTENCY_PATTERN.fullmatch(
+            idempotency_key
+        ):
+            raise ValueError("invalid batch idempotency key")
+        if not isinstance(context, Mapping):
+            raise ValueError("batch context must be an object")
+        scope = _batch_scope(audience, client)
+        if not isinstance(members, Sequence) or isinstance(members, str) or not members:
+            raise ValueError("a batch needs at least one member")
+        payload_members = []
+        member_keys = []
+        seen = set()
+        for member in members:
+            if not isinstance(member, BatchMember):
+                raise ValueError("invalid batch member")
+            member_key = member.member_key
+            if (
+                not isinstance(member_key, str)
+                or not member_key.strip()
+                or "/" in member_key
+                or len(member_key) > 255
+                or member_key in seen
+                or not IDEMPOTENCY_PATTERN.fullmatch(f"{idempotency_key}:{member_key}")
+            ):
+                raise ValueError("invalid batch member key")
+            try:
+                validate_email(member.email)
+            except ValidationError as error:
+                raise ValueError("invalid batch member email") from error
+            if not isinstance(member.metadata, Mapping):
+                raise ValueError("batch member metadata must be an object")
+            seen.add(member_key)
+            member_keys.append(member_key)
+            payload_members.append(
+                {"source_object_key": member_key, "email": member.email}
+                | ({"metadata": dict(member.metadata)} if member.metadata else {})
+            )
+        if not isinstance(sender_id, str):
+            raise ValueError("invalid batch sender")
+        payload = {
+            "audience": scope[0],
+            "client": scope[1],
+            "template_key": key,
+            "idempotency_key": idempotency_key,
+            "context": dict(context),
+            "list": {"key": idempotency_key, "name": name or idempotency_key},
+            "members": payload_members,
+        }
+        if sender_id:
+            payload["from_email"] = sender_id
+        document = self._request(
+            "POST",
+            BATCH_SEND_PATH,
+            payload,
+            expected={202},
+            timeout_seconds=BATCH_TIMEOUT_SECONDS,
+        )
+        return _parse_batch(
+            document,
+            template_key=key,
+            idempotency_key=idempotency_key,
+            member_keys=tuple(member_keys),
+        )
 
     def messages_since(self, since: datetime) -> tuple[RelayMessage, ...]:
         if not isinstance(since, datetime) or since.tzinfo is None:
@@ -248,6 +377,84 @@ def _suppression_reason(document: dict) -> str:
     if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,127}", reason):
         return reason
     return "relay_suppressed"
+
+
+def _batch_scope(audience: object, client: object) -> tuple[str, str]:
+    if not isinstance(audience, str) or not audience.strip():
+        raise ValueError("audience is required")
+    if not isinstance(client, str) or not client.strip():
+        raise ValueError("client is required")
+    return audience.strip(), client.strip()
+
+
+def _parse_batch(
+    document: dict,
+    *,
+    template_key: str,
+    idempotency_key: str,
+    member_keys: tuple[str, ...],
+) -> RelayBatchResult:
+    counts = {}
+    for name in ("created_count", "enqueued_count", "skipped_count", "idempotent_replay_count"):
+        value = document.get(name)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise RelayMailError("malformed_batch_response")
+        counts[name] = value
+    rows = document.get("skipped")
+    accounted = counts["created_count"] + counts["idempotent_replay_count"] == len(member_keys)
+    balanced = counts["enqueued_count"] + counts["skipped_count"] == counts["created_count"]
+    # Relay keeps a batch in one transaction, so its counts account for exactly
+    # the members submitted: each is either created now or already held. It
+    # lists a member it skipped before again on replay, which is why the list
+    # can be longer than the count of new skips.
+    listed = (
+        isinstance(rows, list)
+        and counts["skipped_count"] <= len(rows)
+        and len(rows) <= counts["skipped_count"] + counts["idempotent_replay_count"]
+    )
+    if (
+        document.get("template_key") != template_key
+        or document.get("idempotency_key") != idempotency_key
+        or not accounted
+        or not balanced
+        or not listed
+    ):
+        raise RelayMailError("malformed_batch_response")
+    skipped = []
+    seen = set()
+    for row in rows:
+        member_key = row.get("source_object_key") if isinstance(row, dict) else None
+        message_id = row.get("message_id") if isinstance(row, dict) else None
+        if isinstance(message_id, int) and not isinstance(message_id, bool):
+            message_id = str(message_id)
+        if (
+            member_key not in member_keys
+            or member_key in seen
+            or (message_id and not is_safe_external_context_id(message_id))
+        ):
+            raise RelayMailError("malformed_batch_response")
+        seen.add(member_key)
+        reason = row.get("reason")
+        skipped.append(
+            RelaySkippedMember(
+                member_key,
+                reason
+                if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,127}", reason)
+                else "relay_suppressed",
+                message_id if isinstance(message_id, str) else "",
+            )
+        )
+    # A member Relay does not list as skipped holds a queued message, from this
+    # request or from an earlier one with the same key.
+    enqueued = tuple(member_key for member_key in member_keys if member_key not in seen)
+    if counts["enqueued_count"] > len(enqueued):
+        raise RelayMailError("malformed_batch_response")
+    return RelayBatchResult(
+        idempotency_key=idempotency_key,
+        enqueued=enqueued,
+        skipped=tuple(skipped),
+        replayed_count=counts["idempotent_replay_count"],
+    )
 
 
 def _parse_send_result(document: dict, template_key: str, fallback_version: int) -> RelaySendResult:
