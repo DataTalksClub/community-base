@@ -9,26 +9,49 @@
 
 <div class="space-y-6 max-w-3xl">
   <section class="rounded-lg border border-border bg-card p-5" aria-labelledby="delivery-summary-heading" data-testid="announcement-delivery-summary">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <h2 id="delivery-summary-heading" class="text-sm font-semibold text-foreground">Delivery summary</h2>
-      {% studio_status_badge announcement.status announcement.get_status_display %}
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 id="delivery-summary-heading" class="text-sm font-semibold text-foreground">Delivery summary</h2>
+        <p class="mt-1 text-xs text-muted-foreground" data-testid="announcement-relay-status">
+          {% if submission.state == "accepted" %}
+          Relay accepted the whole audience as one batch on {{ submission.at|date:"M d, Y H:i" }}. The counts below are Relay's reports.
+          {% elif submission.state == "not_accepted" %}
+          Relay has not accepted this batch ({{ submission.code|default:"submission failed" }}). No recipient has been sent anything.
+          {% elif submission.state == "waiting" %}
+          Waiting for Relay to accept the batch{% if submission.attempts %} (attempt {{ submission.attempts }} of {{ submission.max_attempts }}){% endif %}. Nothing is sent before Relay accepts it.
+          {% elif submission.state == "nothing_submitted" %}
+          Nothing was submitted: every recipient is suppressed.
+          {% else %}
+          Not queued yet.
+          {% endif %}
+        </p>
+      </div>
+      {% studio_status_badge summary.status summary.status_label %}
     </div>
-    <dl class="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+    <dl class="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
       <div>
         <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Recipients</dt>
-        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.recipient_count }}</dd>
+        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-recipients">{{ summary.recipient_count }}</dd>
       </div>
       <div>
         <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Sent</dt>
-        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.sent_count }}</dd>
+        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-sent">{{ summary.sent_count }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Delivered</dt>
+        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-delivered">{{ summary.delivered_count }}</dd>
       </div>
       <div>
         <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Suppressed</dt>
-        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.suppressed_count }}</dd>
+        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-suppressed">{{ summary.suppressed_count }}</dd>
       </div>
       <div>
         <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Failed</dt>
-        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.failed_count }}</dd>
+        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-failed">{{ summary.failed_count }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Not accepted</dt>
+        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-pending">{{ summary.pending_count }}</dd>
       </div>
     </dl>
     {% if announcement.status == "draft" %}

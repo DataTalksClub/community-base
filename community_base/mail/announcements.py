@@ -3,24 +3,29 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
+from django.db.models import Count
 from django.utils import timezone
 from django.utils.safestring import mark_safe
 
 from community_base.content_sync.rendering import render_markdown
 from community_base.jobs.dispatch import dispatch_after_commit
+from community_base.jobs.models import JobIntent
 from community_base.kernel.conf import get
 from community_base.kernel.hooks import resolve
+from community_base.mail.backends import get_backend
+from community_base.mail.batch import BatchResult, build_batch, submit_batch
 from community_base.mail.models import (
     EmailDelivery,
     ServiceAnnouncement,
     ServiceAnnouncementRecipient,
 )
-from community_base.mail.service import MailConflict, MailError, send
+from community_base.mail.service import MailError, send
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +203,160 @@ def save_announcement_draft(
     return announcement
 
 
+# Delivery states Relay reports once it holds a message for a recipient. A
+# recipient is counted as sent on these and on nothing earlier.
+SENT_STATES = frozenset(
+    {
+        EmailDelivery.State.QUEUED,
+        EmailDelivery.State.LEASED,
+        EmailDelivery.State.PROVIDER_ACCEPTED,
+        EmailDelivery.State.DELIVERED,
+        EmailDelivery.State.RETRYABLE,
+        EmailDelivery.State.AMBIGUOUS,
+    }
+)
+FAILED_STATES = frozenset(
+    {
+        EmailDelivery.State.DEAD,
+        EmailDelivery.State.HARD_BOUNCED,
+        EmailDelivery.State.COMPLAINED,
+    }
+)
+# What Studio shows for one recipient, taken from the state Relay last reported.
+RECIPIENT_STATUS = {
+    EmailDelivery.State.QUEUED: ("queued", "Queued at Relay"),
+    EmailDelivery.State.LEASED: ("queued", "Queued at Relay"),
+    EmailDelivery.State.RETRYABLE: ("queued", "Retrying at Relay"),
+    EmailDelivery.State.AMBIGUOUS: ("queued", "Unconfirmed at Relay"),
+    EmailDelivery.State.PROVIDER_ACCEPTED: ("sent", "Sent"),
+    EmailDelivery.State.DELIVERED: ("delivered", "Delivered"),
+    EmailDelivery.State.SUPPRESSED: ("suppressed", "Suppressed"),
+    EmailDelivery.State.DEAD: ("failed", "Failed"),
+    EmailDelivery.State.HARD_BOUNCED: ("failed", "Bounced"),
+    EmailDelivery.State.COMPLAINED: ("failed", "Complained"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class AnnouncementDelivery:
+    """What Relay has reported about one announcement's recipients.
+
+    Every number is counted from the delivery projection that Relay's answer,
+    its callbacks and reconciliation write. A recipient is `sent` once Relay
+    holds a message for them and `delivered` only once Relay says so.
+    """
+
+    recipient_count: int = 0
+    sent_count: int = 0
+    delivered_count: int = 0
+    suppressed_count: int = 0
+    failed_count: int = 0
+    pending_count: int = 0
+    status: str = ServiceAnnouncement.Status.DRAFT
+    status_label: str = ServiceAnnouncement.Status.DRAFT.label
+
+
+def summarize_announcements(
+    announcements: list[ServiceAnnouncement] | tuple[ServiceAnnouncement, ...],
+) -> dict[uuid.UUID, AnnouncementDelivery]:
+    """The current Relay-reported rollup of each announcement, in one query."""
+    by_id = {announcement.pk: announcement for announcement in announcements}
+    states: Counter[tuple[uuid.UUID, str], int] = Counter()
+    for announcement_id, state, total in (
+        ServiceAnnouncementRecipient.objects.filter(announcement_id__in=by_id)
+        .order_by()
+        .values_list("announcement_id", "delivery__state")
+        .annotate(total=Count("id"))
+    ):
+        states[(announcement_id, state or EmailDelivery.State.PENDING)] += total
+    return {
+        announcement_id: _rollup(
+            announcement,
+            states,
+            abandoned=announcement.submission_job is not None
+            and announcement.submission_job.status == JobIntent.Status.DEAD,
+        )
+        for announcement_id, announcement in by_id.items()
+    }
+
+
+def _rollup(
+    announcement: ServiceAnnouncement,
+    states: Counter,
+    *,
+    abandoned: bool,
+) -> AnnouncementDelivery:
+    def counted(values) -> int:
+        return sum(states.get((announcement.pk, state), 0) for state in values)
+
+    sent = counted(SENT_STATES)
+    pending = counted((EmailDelivery.State.PENDING,))
+    failed = counted(FAILED_STATES)
+    suppressed = counted((EmailDelivery.State.SUPPRESSED,))
+    if announcement.queued_at is None:
+        status = ServiceAnnouncement.Status.DRAFT
+    elif pending:
+        # Nothing reached Relay, and the submission job will not run again.
+        status = (
+            ServiceAnnouncement.Status.FAILED
+            if abandoned and sent == 0
+            else ServiceAnnouncement.Status.QUEUED
+        )
+    elif sent:
+        status = ServiceAnnouncement.Status.PARTIAL if failed else ServiceAnnouncement.Status.SENT
+    else:
+        status = (
+            ServiceAnnouncement.Status.FAILED if failed else ServiceAnnouncement.Status.SUPPRESSED
+        )
+    return AnnouncementDelivery(
+        recipient_count=sent + pending + failed + suppressed,
+        sent_count=sent,
+        delivered_count=counted((EmailDelivery.State.DELIVERED,)),
+        suppressed_count=suppressed,
+        failed_count=failed,
+        pending_count=pending,
+        status=status,
+        status_label=announcement_status_label(status),
+    )
+
+
+def announcement_status_label(status: str) -> str:
+    try:
+        return ServiceAnnouncement.Status(status).label
+    except ValueError:
+        return "Unknown"
+
+
+def recipient_delivery_status(
+    recipient: ServiceAnnouncementRecipient,
+) -> tuple[str, str, str]:
+    """The status, its label and the reason Relay last reported for a recipient."""
+    delivery = recipient.delivery
+    if delivery is None or delivery.state == EmailDelivery.State.PENDING:
+        return ServiceAnnouncementRecipient.Status.PENDING, "Pending", recipient.reason_code
+    status, label = RECIPIENT_STATUS.get(delivery.state, ("unknown", "Unknown"))
+    return status, label, delivery.reason_code
+
+
+def announcement_batch_key(announcement: ServiceAnnouncement) -> str:
+    """Relay's key for one announcement's batch.
+
+    It is derived from the primary key and never changes, so every submission
+    of the announcement, by retry or by hand, names the same batch at Relay.
+    """
+    return f"sa:{announcement.pk}"
+
+
+def _member_key(email: str) -> str:
+    # The key reaches Relay and comes back in its callbacks. A digest keeps the
+    # address out of it.
+    return hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()[:24]
+
+
+def _recipient_idempotency_key(announcement: ServiceAnnouncement, email: str) -> str:
+    return f"{announcement_batch_key(announcement)}:{_member_key(email)}"
+
+
 @transaction.atomic
 def queue_service_announcement(
     announcement_id: uuid.UUID | str,
@@ -205,8 +364,16 @@ def queue_service_announcement(
     adapter: AnnouncementAdapter | None = None,
     dry_run: bool = False,
 ) -> tuple[ServiceAnnouncement, bool]:
+    """Freeze the audience and record one durable delivery per recipient.
+
+    Nothing is sent here and no recipient gets a delivery job. The frozen
+    audience is what the submission job later hands to Relay as one batch.
+    """
     announcement = (
-        ServiceAnnouncement.objects.select_for_update().filter(pk=announcement_id).first()
+        ServiceAnnouncement.objects.select_for_update()
+        .select_related("submission_job")
+        .filter(pk=announcement_id)
+        .first()
     )
     if announcement is None:
         raise AnnouncementError("Announcement not found.")
@@ -225,46 +392,75 @@ def queue_service_announcement(
     unique_recipients = _dedupe_recipients(resolved.recipients)
     if not unique_recipients:
         raise AnnouncementError("No eligible recipients in the selected audience.")
+    if not hasattr(get_backend(), "deliver_batch"):
+        raise AnnouncementError("Service announcements need a mail backend that submits batches.")
 
     if dry_run:
         return announcement, False
 
-    recipient_rows = [
-        ServiceAnnouncementRecipient(
-            announcement=announcement,
-            recipient_email=item.email,
-            user=item.user,
-            status=ServiceAnnouncementRecipient.Status.PENDING,
-        )
-        for item in unique_recipients
-    ]
-    ServiceAnnouncementRecipient.objects.bulk_create(recipient_rows, ignore_conflicts=True)
-
-    now = timezone.now()
+    body_html = announcement.body_html or render_announcement_body(announcement.body)
     announcement.scope_label = resolved.scope_label[:300]
-    announcement.recipient_count = announcement.recipients.count()
-    announcement.queued_at = now
-    announcement.status = ServiceAnnouncement.Status.QUEUED
-    announcement.save(
-        update_fields=(
-            "scope_label",
-            "recipient_count",
-            "queued_at",
-            "status",
-            "updated_at",
+    shared_context = {
+        "announcement_id": str(announcement.pk),
+        "scope_type": announcement.scope_type,
+        "scope_id": announcement.scope_id,
+        "scope_label": announcement.scope_label,
+        "subject": announcement.subject,
+        "body": announcement.body,
+        "body_html": body_html,
+    }
+    recipient_rows = []
+    for item in unique_recipients:
+        try:
+            delivery = send(
+                resolved.mail_purpose,
+                item.email,
+                {**item.context, **shared_context},
+                _recipient_idempotency_key(announcement, item.email),
+                category=resolved.mail_category,
+                user=item.user,
+                related=announcement,
+                sender=resolved.sender_id or None,
+                enqueue=False,
+            )
+        except MailError as error:
+            # A recipient the site's preference resolver refuses to classify, a
+            # context that is not JSON, an invalid address: nothing is queued.
+            logger.warning(
+                "Service announcement audience could not be prepared announcement=%s error=%s",
+                announcement.pk,
+                type(error).__name__,
+            )
+            raise AnnouncementError("Recipients could not be prepared for sending.") from error
+        suppressed = delivery.state == EmailDelivery.State.SUPPRESSED
+        recipient_rows.append(
+            ServiceAnnouncementRecipient(
+                announcement=announcement,
+                recipient_email=item.email,
+                user=item.user,
+                status=ServiceAnnouncementRecipient.Status.SUPPRESSED
+                if suppressed
+                else ServiceAnnouncementRecipient.Status.PENDING,
+                reason_code=delivery.reason_code if suppressed else "",
+                delivery=delivery,
+            )
         )
-    )
-    dispatch_after_commit(
+    ServiceAnnouncementRecipient.objects.bulk_create(recipient_rows)
+
+    intent, _ = dispatch_after_commit(
         "cb_mail.send_service_announcement",
         f"cb_mail.announcement:{announcement.pk}",
         {"announcement_id": str(announcement.pk)},
     )
+    announcement.recipient_count = len(recipient_rows)
+    announcement.queued_at = timezone.now()
+    announcement.status = ServiceAnnouncement.Status.QUEUED
+    announcement.submission_job = intent
+    _store_rollup(
+        announcement,
+        extra=("scope_label", "recipient_count", "queued_at", "submission_job"),
+    )
     return announcement, True
-
-
-def _recipient_idempotency_key(announcement: ServiceAnnouncement, email: str) -> str:
-    digest = hashlib.sha256(email.encode("utf-8")).hexdigest()[:24]
-    return f"sa:{announcement.pk}:{digest}"
 
 
 def deliver_service_announcement(
@@ -272,98 +468,85 @@ def deliver_service_announcement(
     *,
     adapter: AnnouncementAdapter | None = None,
 ) -> ServiceAnnouncement:
-    announcement = ServiceAnnouncement.objects.filter(pk=announcement_id).first()
+    """Submit the frozen audience to Relay as one batch and record Relay's answer.
+
+    The audience was resolved and frozen when the announcement was queued, so
+    the adapter is not consulted again: what was queued is exactly what is
+    submitted. Only Relay's answer, its callbacks and reconciliation move a
+    recipient on from here.
+    """
+    del adapter
+    announcement = (
+        ServiceAnnouncement.objects.select_related("submission_job")
+        .filter(pk=announcement_id)
+        .first()
+    )
     if announcement is None:
         raise AnnouncementError("Announcement not found.")
 
-    resolved = resolve_announcement_audience(
-        announcement.scope_type,
-        announcement.scope_id,
-        announcement.audience_mode,
-        adapter=adapter,
+    members = list(
+        announcement.recipients.select_related("delivery")
+        .filter(delivery__isnull=False, delivery__state=EmailDelivery.State.PENDING)
+        .order_by("created_at", "id")
     )
-    context_by_email = {
-        item.email: dict(item.context or {}) for item in _dedupe_recipients(resolved.recipients)
-    }
-    body_html = announcement.body_html or render_announcement_body(announcement.body)
-
-    pending = list(
-        announcement.recipients.filter(
-            status=ServiceAnnouncementRecipient.Status.PENDING
-        ).select_related("user")
-    )
-    for recipient in pending:
-        per_recipient_context = dict(context_by_email.get(recipient.recipient_email, {}))
-        per_recipient_context.update(
-            {
-                "announcement_id": str(announcement.pk),
-                "scope_type": announcement.scope_type,
-                "scope_id": announcement.scope_id,
-                "scope_label": announcement.scope_label,
-                "subject": announcement.subject,
-                "body": announcement.body,
-                "body_html": body_html,
-            }
-        )
-        try:
-            with transaction.atomic():
-                delivery = send(
-                    resolved.mail_purpose,
-                    recipient.recipient_email,
-                    per_recipient_context,
-                    _recipient_idempotency_key(announcement, recipient.recipient_email),
-                    category=resolved.mail_category,
-                    user=recipient.user,
-                    related=announcement,
-                    sender=resolved.sender_id or None,
-                )
-                if delivery.state == EmailDelivery.State.SUPPRESSED:
-                    recipient.status = ServiceAnnouncementRecipient.Status.SUPPRESSED
-                    recipient.reason_code = delivery.reason_code or "suppressed"
-                else:
-                    recipient.status = ServiceAnnouncementRecipient.Status.SENT
-                    recipient.reason_code = ""
-                recipient.delivery = delivery
-                recipient.save(update_fields=("status", "reason_code", "delivery", "updated_at"))
-        except (MailConflict, MailError, ImproperlyConfigured, ValidationError) as error:
-            logger.warning(
-                "Service announcement delivery failed announcement=%s recipient=%s error=%s",
-                announcement.pk,
-                recipient.pk,
-                type(error).__name__,
-                exc_info=True,
+    if members:
+        batch_key = announcement_batch_key(announcement)
+        result = submit_batch(
+            build_batch(
+                [member.delivery for member in members],
+                idempotency_key=batch_key,
+                name=f"Service announcement: {announcement.subject}",
             )
-            recipient.status = ServiceAnnouncementRecipient.Status.FAILED
-            recipient.reason_code = "delivery_error"
-            recipient.save(update_fields=("status", "reason_code", "updated_at"))
+        )
+        _record_relay_answer(batch_key, members, result)
+        announcement.relay_submitted_at = timezone.now()
+    return _store_rollup(announcement, extra=("relay_submitted_at",) if members else ())
 
-    sent_count = announcement.recipients.filter(
-        status=ServiceAnnouncementRecipient.Status.SENT
-    ).count()
-    suppressed_count = announcement.recipients.filter(
-        status=ServiceAnnouncementRecipient.Status.SUPPRESSED
-    ).count()
-    failed_count = announcement.recipients.filter(
-        status=ServiceAnnouncementRecipient.Status.FAILED
-    ).count()
-    pending_count = announcement.recipients.filter(
-        status=ServiceAnnouncementRecipient.Status.PENDING
-    ).count()
 
-    if pending_count > 0:
-        final_status = ServiceAnnouncement.Status.QUEUED
-    elif failed_count > 0 and sent_count == 0 and suppressed_count == 0:
-        final_status = ServiceAnnouncement.Status.FAILED
-    elif failed_count > 0:
-        final_status = ServiceAnnouncement.Status.PARTIAL
-    else:
-        final_status = ServiceAnnouncement.Status.SENT
+def _record_relay_answer(
+    batch_key: str,
+    members: list[ServiceAnnouncementRecipient],
+    result: BatchResult,
+) -> None:
+    """Write Relay's per-member verdict onto the frozen recipient rows."""
+    skipped = {item.member_key: item for item in result.skipped}
+    now = timezone.now()
+    with transaction.atomic():
+        for member in members:
+            member_key = member.delivery.idempotency_key.removeprefix(f"{batch_key}:")
+            item = skipped.get(member_key)
+            if item is None:
+                fields = {"status": ServiceAnnouncementRecipient.Status.SENT, "reason_code": ""}
+            else:
+                fields = {
+                    "status": ServiceAnnouncementRecipient.Status.SUPPRESSED,
+                    "reason_code": item.reason,
+                }
+            fields["updated_at"] = now
+            ServiceAnnouncementRecipient.objects.filter(
+                pk=member.pk, status=ServiceAnnouncementRecipient.Status.PENDING
+            ).update(**fields)
 
-    announcement.sent_count = sent_count
-    announcement.suppressed_count = suppressed_count
-    announcement.failed_count = failed_count
-    announcement.status = final_status
-    if pending_count == 0 and announcement.completed_at is None:
+
+def _store_rollup(
+    announcement: ServiceAnnouncement, *, extra: tuple[str, ...] = ()
+) -> AnnouncementDelivery:
+    """Write the rollup as it stands now onto the announcement.
+
+    The stored `status` and counts are those of the last write through here.
+    A view reads the current state from `summarize_announcements`, because
+    Relay's callbacks and reconciliation move deliveries without passing here.
+    """
+    summary = summarize_announcements([announcement])[announcement.pk]
+    announcement.sent_count = summary.sent_count
+    announcement.suppressed_count = summary.suppressed_count
+    announcement.failed_count = summary.failed_count
+    announcement.status = summary.status
+    if (
+        announcement.queued_at is not None
+        and summary.pending_count == 0
+        and announcement.completed_at is None
+    ):
         announcement.completed_at = timezone.now()
     announcement.save(
         update_fields=(
@@ -373,6 +556,7 @@ def deliver_service_announcement(
             "status",
             "completed_at",
             "updated_at",
+            *extra,
         )
     )
-    return announcement
+    return summary

@@ -122,7 +122,13 @@ class CallbackEvent(models.Model):
 
 
 class ServiceAnnouncement(models.Model):
-    """One staff-authored service announcement sent to an event, series, or cohort audience."""
+    """One staff-authored service announcement sent to an event, series, or cohort audience.
+
+    The audience is frozen when the announcement is queued and submitted to Relay
+    as one batch. `status` and the counts are a snapshot from the last time the
+    package wrote the row; `announcements.summarize_announcements` returns what
+    Relay has reported since, which is what Studio displays.
+    """
 
     class Status(models.TextChoices):
         DRAFT = "draft", "Draft"
@@ -130,6 +136,7 @@ class ServiceAnnouncement(models.Model):
         SENT = "sent", "Sent"
         PARTIAL = "partial", "Partially sent"
         FAILED = "failed", "Failed"
+        SUPPRESSED = "suppressed", "All suppressed"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     scope_type = models.CharField(max_length=32)
@@ -159,6 +166,14 @@ class ServiceAnnouncement(models.Model):
     failed_count = models.PositiveIntegerField(default=0)
     queued_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    submission_job = models.ForeignKey(
+        "cb_jobs.JobIntent",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="service_announcements",
+    )
+    relay_submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -176,7 +191,13 @@ class ServiceAnnouncement(models.Model):
 
 
 class ServiceAnnouncementRecipient(models.Model):
-    """Per-recipient delivery state and dedupe record for a ServiceAnnouncement."""
+    """One member of an announcement's frozen audience.
+
+    The row is the dedupe record and carries the consent decision made when the
+    announcement was queued. `delivery` is the projection of the message Relay
+    holds for this member, and its `state` is what Studio shows; `status` is a
+    coarse snapshot from the last time the package wrote the row.
+    """
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"

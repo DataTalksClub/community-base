@@ -44,6 +44,7 @@
       </thead>
       <tbody class="{% studio_list_class 'tbody' %}">
         {% for item in announcements %}
+        {% with summary=summaries|dict_get:item.pk %}
         <tr class="{% studio_list_class 'row' %}" data-testid="announcement-history-row">
           <td class="px-6 py-3 text-sm font-medium text-foreground" data-label="Subject">
             <a href="{% url 'community_base_mail_announcement_detail' announcement_id=item.pk %}" class="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -54,15 +55,16 @@
             {{ item.scope_label|default:item.scope_id }} ({{ item.audience_mode }})
           </td>
           <td class="px-6 py-3 text-sm" data-label="Status">
-            {% studio_status_badge item.status item.get_status_display %}
+            {% studio_status_badge summary.status summary.status_label %}
           </td>
-          <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Recipients">
-            {{ item.sent_count }}/{{ item.recipient_count }}
+          <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Sent">
+            <span data-testid="announcement-list-sent">{{ summary.sent_count }}/{{ summary.recipient_count }}</span>{% if summary.suppressed_count %} ({{ summary.suppressed_count }} suppressed){% endif %}
           </td>
           <td class="px-6 py-3 text-right text-sm text-muted-foreground" data-label="Created">
             {{ item.created_at|date:"M d, Y H:i" }}
           </td>
         </tr>
+        {% endwith %}
         {% empty %}
         <tr>
           <td colspan="5" class="px-6 py-8 text-center text-sm text-muted-foreground">No service announcements yet.</td>
