@@ -18,10 +18,11 @@ SHA = "a" * 40
 
 
 class Response:
-    def __init__(self, *, status=200, json_data=None, body=b""):
+    def __init__(self, *, status=200, json_data=None, body=b"", headers=None):
         self.status_code = status
         self._json_data = json_data
         self.body = body
+        self.headers = headers or {}
 
     def json(self):
         return self._json_data
@@ -42,6 +43,16 @@ class Session:
         if isinstance(response, Exception):
             raise response
         return response
+
+
+def refs_body(sha=SHA, branch="main"):
+    return (
+        "001e# service=git-upload-pack\n"
+        f"0000015a{sha} HEAD\0multi_ack symref=HEAD:refs/heads/{branch}\n"
+        f"003f{sha} refs/heads/{branch}\n"
+        f"003f{'b' * 40} refs/heads/other\n"
+        "0000"
+    ).encode()
 
 
 def archive_bytes(entries):
@@ -76,21 +87,79 @@ def archive_bytes(entries):
 @override_settings(COMMUNITY_BASE={})
 def test_checkout_resolves_head_then_reads_pinned_archive():
     body = archive_bytes([("content/item.md", b"hello", "file")])
-    session = Session([Response(json_data={"sha": SHA}), Response(body=body)])
+    session = Session([Response(body=refs_body()), Response(body=body)])
     source = SimpleNamespace(repo_name="owner/repo", is_private=False, max_files=10)
 
     with checkout_repository(source, client=GitHubClient(session=session)) as checkout:
         assert checkout.commit_sha == SHA
         assert checkout.read_text("content/item.md") == "hello"
 
-    assert session.calls[0][1].endswith("/repos/owner/repo/commits/HEAD")
-    assert session.calls[1][1].endswith(f"/repos/owner/repo/tarball/{SHA}")
+    # Anonymous public reads stay off the REST API and its 60/hour per-IP quota.
+    assert session.calls[0][1] == (
+        "https://github.com/owner/repo.git/info/refs?service=git-upload-pack"
+    )
+    assert session.calls[1][1] == f"https://codeload.github.com/owner/repo/tar.gz/{SHA}"
+    assert all("Authorization" not in call[2]["headers"] for call in session.calls)
+
+
+@override_settings(COMMUNITY_BASE={})
+def test_anonymous_resolve_reads_branch_and_full_sha_without_requests():
+    session = Session([Response(body=refs_body(branch="main"))])
+    client = GitHubClient(session=session)
+
+    assert client.resolve_commit("owner/repo", "other") == "b" * 40
+    assert client.resolve_commit("owner/repo", "c" * 40) == "c" * 40
+    assert len(session.calls) == 1
+
+
+@override_settings(COMMUNITY_BASE={})
+def test_anonymous_resolve_refuses_an_unknown_ref():
+    client = GitHubClient(session=Session([Response(body=refs_body())]))
+
+    with pytest.raises(GitHubClientError, match="no commit"):
+        client.resolve_commit("owner/repo", "missing")
+
+
+@override_settings(COMMUNITY_BASE={})
+def test_rate_limit_failure_names_quota_reset_and_github_reason():
+    response = Response(
+        status=403,
+        json_data={"message": "API rate limit exceeded for 203.0.113.9."},
+        headers={
+            "x-ratelimit-limit": "60",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-resource": "core",
+            "x-ratelimit-reset": "1796832701",
+        },
+    )
+    client = GitHubClient(session=Session([response]))
+
+    with pytest.raises(GitHubClientError) as captured:
+        client.resolve_commit("owner/repo")
+
+    assert str(captured.value) == (
+        "GitHub request failed with status 403 (rate limited); quota 0/60 core; "
+        "resets 2026-12-09T16:11:41Z; GitHub: API rate limit exceeded for 203.0.113.9."
+    )
+
+
+@override_settings(COMMUNITY_BASE={})
+def test_permission_failure_is_not_reported_as_rate_limit():
+    response = Response(
+        status=403,
+        json_data={"message": "Resource not accessible by integration"},
+        headers={"x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4999"},
+    )
+    client = GitHubClient(session=Session([response]))
+
+    with pytest.raises(GitHubClientError, match=r"403 \(forbidden: credentials lack access\)"):
+        client.resolve_commit("owner/repo")
 
 
 @override_settings(COMMUNITY_BASE={})
 def test_public_checkout_rejects_archive_links():
     body = archive_bytes([("content/link", b"", "link")])
-    session = Session([Response(json_data={"sha": SHA}), Response(body=body)])
+    session = Session([Response(body=refs_body()), Response(body=body)])
     source = SimpleNamespace(repo_name="owner/repo", is_private=False, max_files=10)
 
     with pytest.raises(CheckoutError, match="link or special"):
@@ -167,7 +236,7 @@ def test_checkout_skips_archive_symlinks_inside_top_level_dot_directories():
             (".github/workflows/ci.yml", b"on: push", "file"),
         ]
     )
-    session = Session([Response(json_data={"sha": SHA}), Response(body=body)])
+    session = Session([Response(body=refs_body()), Response(body=body)])
     source = SimpleNamespace(repo_name="owner/repo", is_private=False, max_files=3)
 
     with checkout_repository(source, client=GitHubClient(session=session)) as checkout:

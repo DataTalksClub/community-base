@@ -7,6 +7,7 @@ import tarfile
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 import jwt
@@ -21,6 +22,15 @@ from community_base.kernel import conf
 
 REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+# Public repositories without GitHub App credentials never touch the REST API:
+# its anonymous quota is 60 requests an hour per IP address, shared by every
+# process behind the same egress IP, so one noisy neighbour stops every sync
+# (production incident 2026-12-09). The git smart-HTTP ref advertisement and
+# codeload archives are what `git clone` and the web "Download ZIP" use and
+# are not charged against that quota.
+GIT_HOST_URL = "https://github.com"
+CODELOAD_URL = "https://codeload.github.com"
+MAX_REF_ADVERTISEMENT_BYTES = 5_000_000
 
 
 class GitHubClientError(RuntimeError):
@@ -39,11 +49,10 @@ class GitHubClient:
 
     def resolve_commit(self, repo_name, ref="HEAD", *, private=False):
         self._validate_repository(repo_name)
-        response = self._request(
-            "GET",
-            f"/repos/{repo_name}/commits/{ref}",
-            private=private,
-        )
+        token = self._installation_token(required=private)
+        if not token:
+            return self._resolve_commit_anonymously(repo_name, ref)
+        response = self._request("GET", f"/repos/{repo_name}/commits/{ref}", token=token)
         try:
             commit_sha = response.json()["sha"]
         except (KeyError, TypeError, ValueError):
@@ -52,16 +61,46 @@ class GitHubClient:
             raise GitHubClientError("GitHub returned an invalid commit SHA")
         return commit_sha
 
+    def _resolve_commit_anonymously(self, repo_name, ref):
+        if COMMIT_PATTERN.fullmatch(ref):
+            return ref
+        # Preference order: a peeled annotated tag points at its commit.
+        candidates = (
+            ("HEAD",)
+            if ref == "HEAD"
+            else (f"refs/tags/{ref}^{{}}", f"refs/heads/{ref}", f"refs/tags/{ref}", ref)
+        )
+        response = self._get(
+            f"{GIT_HOST_URL}/{repo_name}.git/info/refs?service=git-upload-pack", stream=True
+        )
+        advertisement = bytearray()
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            advertisement.extend(chunk or b"")
+            if len(advertisement) > MAX_REF_ADVERTISEMENT_BYTES:
+                raise GitHubClientError("GitHub ref advertisement exceeds size limit")
+        refs = {}
+        # pkt-lines: "<4 hex length><40 hex sha> <ref>[\0capabilities]\n".
+        for line in bytes(advertisement).decode("utf-8", "replace").split("\n"):
+            sha, _, name = line.split("\0", 1)[0].partition(" ")
+            sha = sha[-40:]
+            if name and COMMIT_PATTERN.fullmatch(sha):
+                refs.setdefault(name.strip(), sha)
+        for name in candidates:
+            if name in refs:
+                return refs[name]
+        raise GitHubClientError("GitHub returned no commit for the requested ref")
+
     def download_archive(self, repo_name, commit_sha, destination, *, private=False):
         self._validate_repository(repo_name)
         if not COMMIT_PATTERN.fullmatch(commit_sha):
             raise GitHubClientError("Invalid GitHub commit SHA")
-        response = self._request(
-            "GET",
-            f"/repos/{repo_name}/tarball/{commit_sha}",
-            private=private,
-            stream=True,
-        )
+        token = self._installation_token(required=private)
+        if token:
+            response = self._request(
+                "GET", f"/repos/{repo_name}/tarball/{commit_sha}", token=token, stream=True
+            )
+        else:
+            response = self._get(f"{CODELOAD_URL}/{repo_name}/tar.gz/{commit_sha}", stream=True)
         size = 0
         with Path(destination).open("wb") as output:
             for chunk in response.iter_content(chunk_size=64 * 1024):
@@ -72,15 +111,18 @@ class GitHubClient:
                     raise CheckoutError("GitHub archive exceeds configured size limit")
                 output.write(chunk)
 
-    def _request(self, method, path, *, private, stream=False):
-        headers = {"Accept": "application/vnd.github+json"}
-        token = self._installation_token(required=private)
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+    def _request(self, method, path, *, token, stream=False):
+        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}"}
+        return self._send(method, f"{self.api_url}{path}", headers=headers, stream=stream)
+
+    def _get(self, url, *, stream=False):
+        return self._send("GET", url, headers={}, stream=stream)
+
+    def _send(self, method, url, *, headers, stream):
         try:
             response = self.session.request(
                 method,
-                f"{self.api_url}{path}",
+                url,
                 headers=headers,
                 timeout=self.timeout,
                 stream=stream,
@@ -88,7 +130,7 @@ class GitHubClient:
         except requests.RequestException:
             raise GitHubClientError("GitHub request failed") from None
         if not 200 <= response.status_code < 300:
-            raise GitHubClientError(f"GitHub request failed with status {response.status_code}")
+            raise GitHubClientError(describe_failure("GitHub request failed", response))
         return response
 
     def _installation_token(self, *, required):
@@ -118,9 +160,7 @@ class GitHubClient:
         except requests.RequestException:
             raise GitHubClientError("GitHub App authentication failed") from None
         if not 200 <= response.status_code < 300:
-            raise GitHubClientError(
-                f"GitHub App authentication failed with status {response.status_code}"
-            )
+            raise GitHubClientError(describe_failure("GitHub App authentication failed", response))
         try:
             token = response.json()["token"]
         except (KeyError, TypeError, ValueError):
@@ -137,6 +177,57 @@ class GitHubClient:
             or any(part in {".", ".."} for part in repo_name.split("/"))
         ):
             raise GitHubClientError("Invalid GitHub repository name")
+
+
+def describe_failure(prefix, response):
+    """Say why GitHub refused, without echoing request credentials.
+
+    A 403 is either a rate limit or a credential/permission problem and the two
+    need different fixes, so the message names which one it is, the quota
+    left, when it resets and GitHub's own explanation.
+    """
+    status = response.status_code
+    headers = getattr(response, "headers", None) or {}
+    remaining = headers.get("x-ratelimit-remaining")
+    reset = headers.get("x-ratelimit-reset")
+    retry_after = headers.get("retry-after")
+    github_message = ""
+    try:
+        payload = response.json()
+    except Exception:
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("message"), str):
+        github_message = " ".join(payload["message"].split())[:200]
+    rate_limited = (
+        status == 429
+        or remaining == "0"
+        or (status == 403 and "rate limit" in github_message.lower())
+    )
+    if rate_limited:
+        reason = "rate limited"
+    elif status == 401:
+        reason = "credentials rejected"
+    elif status == 403:
+        reason = "forbidden: credentials lack access"
+    elif status == 404:
+        reason = "not found or not visible to these credentials"
+    else:
+        reason = "unexpected response"
+    parts = [f"{prefix} with status {status} ({reason})"]
+    if headers.get("x-ratelimit-limit") or remaining is not None:
+        parts.append(
+            f"quota {remaining}/{headers.get('x-ratelimit-limit')}"
+            f" {headers.get('x-ratelimit-resource') or 'core'}"
+        )
+    if reset and str(reset).isdigit():
+        parts.append(
+            "resets " + datetime.fromtimestamp(int(reset), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+    if retry_after:
+        parts.append(f"retry after {retry_after}s")
+    if github_message:
+        parts.append(f"GitHub: {github_message}")
+    return "; ".join(parts)
 
 
 @contextmanager
