@@ -50,7 +50,7 @@ def _emit_after_commit(signal, registration):
 @transaction.atomic
 def register_for_event(event, user):
     _require_member(user)
-    event = Event.objects.select_for_update().get(pk=event.pk)
+    event = Event.objects.select_for_update(of=("self",)).get(pk=event.pk)
     _require_available(event, user)
     # Imported here so installing the events app does not require the
     # accounts app; registration is what normalizes an account email.
@@ -58,7 +58,7 @@ def register_for_event(event, user):
 
     email = normalize_email(user.email)
     registration = (
-        EventRegistration.objects.select_for_update()
+        EventRegistration.objects.select_for_update(of=("self",))
         .filter(event=event, normalized_email=email)
         .first()
     )
@@ -111,7 +111,9 @@ def register_for_event(event, user):
 def unregister_from_event(event, user):
     _require_member(user)
     registration = (
-        EventRegistration.objects.select_for_update().filter(event=event, user=user).first()
+        EventRegistration.objects.select_for_update(of=("self",))
+        .filter(event=event, user=user)
+        .first()
     )
     if registration is None or registration.status == EventRegistration.Status.CANCELLED:
         return registration, False
@@ -166,7 +168,7 @@ def enroll_user_in_series(user, series):
 @transaction.atomic
 def register_for_series(series, user):
     _require_member(user)
-    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    series = EventSeries.objects.select_for_update(of=("self",)).get(pk=series.pk)
     standing, created = SeriesRegistration.objects.get_or_create(series=series, user=user)
     SeriesOccurrenceOptOut.objects.filter(series=series, user=user).delete()
     return standing, created, enroll_user_in_series(user, series)
@@ -241,7 +243,11 @@ def series_registration_summary(user, series):
 
 @transaction.atomic
 def enroll_series_registrants_in_event(event):
-    event = Event.objects.select_for_update().select_related("event_series").get(pk=event.pk)
+    event = (
+        Event.objects.select_for_update(of=("self",))
+        .select_related("event_series")
+        .get(pk=event.pk)
+    )
     if event.event_series is None or not event.is_upcoming:
         return SeriesEnrollmentSummary(0, 0, 0, 0, 1)
     counts = {"registered": 0, "already_registered": 0, "no_access": 0, "opted_out": 0}
@@ -263,7 +269,7 @@ def enroll_series_registrants_in_event(event):
 def expire_pending_registrations(*, at=None):
     at = at or timezone.now()
     registrations = list(
-        EventRegistration.objects.select_for_update().filter(
+        EventRegistration.objects.select_for_update(of=("self",)).filter(
             status=EventRegistration.Status.PENDING_VERIFICATION,
             verification_expires_at__lte=at,
         )
@@ -278,7 +284,7 @@ def expire_pending_registrations(*, at=None):
 @transaction.atomic
 def record_attendance(registration, *, attended, at=None):
     registration = (
-        EventRegistration.objects.select_for_update()
+        EventRegistration.objects.select_for_update(of=("self",))
         .select_related("event", "user")
         .get(pk=registration.pk)
     )

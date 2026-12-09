@@ -24,7 +24,7 @@ class AnonymousRegistrationResult:
 def _registration_from_token(token, action):
     payload = load_registration_token(token, action=action)
     registration = (
-        EventRegistration.objects.select_for_update()
+        EventRegistration.objects.select_for_update(of=("self",))
         .select_related("event", "user")
         .filter(pk=payload["registration_id"])
         .first()
@@ -48,7 +48,7 @@ def request_anonymous_registration(
     acquisition_metadata=None,
     abuse_metadata=None,
 ):
-    event = Event.objects.select_for_update().get(pk=event.pk)
+    event = Event.objects.select_for_update(of=("self",)).get(pk=event.pk)
     if event.required_level != LEVEL_OPEN or not event.is_upcoming:
         raise ValidationError("Anonymous registration is not available for this event.")
     original_email = str(email).strip()
@@ -60,7 +60,7 @@ def request_anonymous_registration(
     validate_email(normalized_email)
     now = timezone.now()
     registration = (
-        EventRegistration.objects.select_for_update()
+        EventRegistration.objects.select_for_update(of=("self",))
         .filter(event=event, normalized_email=normalized_email)
         .first()
     )

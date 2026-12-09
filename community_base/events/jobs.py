@@ -56,7 +56,9 @@ def _begin_zoom_attempt(context, event, action):
     operation = f"zoom.{action}"
     terminal_error = None
     with transaction.atomic():
-        attempt, _created = EventIntegrationAttempt.objects.select_for_update().get_or_create(
+        attempt, _created = EventIntegrationAttempt.objects.select_for_update(
+            of=("self",)
+        ).get_or_create(
             pk=context.job_id,
             defaults={"event": event, "operation": operation},
         )
@@ -137,7 +139,7 @@ def send_reminder_handler(context: JobContext, payload: JobPayload):
     try:
         with transaction.atomic():
             reminder = (
-                EventReminder.objects.select_for_update()
+                EventReminder.objects.select_for_update(of=("self",))
                 .select_related("registration__event", "registration__user")
                 .filter(pk=reminder_id)
                 .first()
@@ -266,7 +268,7 @@ def sync_zoom_handler(context: JobContext, payload: JobPayload):
                 before_mutation=lambda: _mark_zoom_provider_requested(attempt),
             )
             with transaction.atomic():
-                locked = Event.objects.select_for_update().get(pk=event.pk)
+                locked = Event.objects.select_for_update(of=("self",)).get(pk=event.pk)
                 if not locked.zoom_meeting_id:
                     locked.zoom_meeting_id = result.meeting_id
                     locked.zoom_join_url = result.join_url

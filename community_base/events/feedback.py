@@ -17,7 +17,7 @@ def submit_feedback(
     if user is None or not getattr(user, "is_authenticated", False):
         raise PermissionDenied("Authentication is required to submit feedback.")
     registration = (
-        EventRegistration.objects.select_for_update()
+        EventRegistration.objects.select_for_update(of=("self",))
         .select_related("event", "user")
         .get(pk=registration.pk)
     )
