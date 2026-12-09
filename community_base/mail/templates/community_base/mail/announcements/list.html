@@ -1,0 +1,75 @@
+{% extends "community_base/studio/base.html" %}
+{% load studio_filters %}
+
+{% block studio_title %}Service Announcements{% endblock %}
+
+{% block content %}{% block studio_content %}
+{% studio_header_actions title="Service announcements" subtitle="Event and course service blasts sent via Relay." %}{% endstudio_header_actions %}
+
+<div class="space-y-6">
+  <form method="get" class="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card p-4" data-testid="announcement-filter-form">
+    <div>
+      <label for="filter-scope" class="block text-xs font-medium uppercase tracking-wider text-muted-foreground">Scope</label>
+      <select id="filter-scope" name="scope_type" class="mt-1 min-h-[44px] rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground">
+        <option value="" {% if not selected_scope_type %}selected{% endif %}>All scopes</option>
+        <option value="event" {% if selected_scope_type == "event" %}selected{% endif %}>Event</option>
+        <option value="course_cohort" {% if selected_scope_type == "course_cohort" %}selected{% endif %}>Course cohort</option>
+        <option value="event_series" {% if selected_scope_type == "event_series" %}selected{% endif %}>Event series</option>
+      </select>
+    </div>
+    <div>
+      <label for="filter-status" class="block text-xs font-medium uppercase tracking-wider text-muted-foreground">Status</label>
+      <select id="filter-status" name="status" class="mt-1 min-h-[44px] rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground">
+        <option value="" {% if not selected_status %}selected{% endif %}>All statuses</option>
+        {% for value, label in statuses %}
+        <option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-border bg-secondary px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+      Filter
+    </button>
+  </form>
+
+  <div class="{% studio_list_class 'wrapper' %}">
+    <table class="{% studio_list_class 'table' %}">
+      <thead class="{% studio_list_class 'thead' %}">
+        <tr>
+          <th class="{% studio_list_class 'th' %}">Subject</th>
+          <th class="{% studio_list_class 'th' %}">Audience</th>
+          <th class="{% studio_list_class 'th' %}">Status</th>
+          <th class="{% studio_list_class 'th' %}">Recipients</th>
+          <th class="{% studio_list_class 'th' 'right' %}">Created</th>
+        </tr>
+      </thead>
+      <tbody class="{% studio_list_class 'tbody' %}">
+        {% for item in announcements %}
+        <tr class="{% studio_list_class 'row' %}" data-testid="announcement-history-row">
+          <td class="px-6 py-3 text-sm font-medium text-foreground" data-label="Subject">
+            <a href="{% url 'community_base_mail_announcement_detail' announcement_id=item.pk %}" class="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+              {{ item.subject }}
+            </a>
+          </td>
+          <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Audience">
+            {{ item.scope_label|default:item.scope_id }} ({{ item.audience_mode }})
+          </td>
+          <td class="px-6 py-3 text-sm" data-label="Status">
+            {% studio_status_badge item.status item.get_status_display %}
+          </td>
+          <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Recipients">
+            {{ item.sent_count }}/{{ item.recipient_count }}
+          </td>
+          <td class="px-6 py-3 text-right text-sm text-muted-foreground" data-label="Created">
+            {{ item.created_at|date:"M d, Y H:i" }}
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="5" class="px-6 py-8 text-center text-sm text-muted-foreground">No service announcements yet.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}{% endblock %}

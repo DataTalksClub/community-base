@@ -1,0 +1,166 @@
+{% extends "community_base/studio/base.html" %}
+{% load studio_filters %}
+
+{% block studio_title %}Send announcement{% if resolved %} · {{ resolved.scope_label }}{% endif %}{% endblock %}
+
+{% block content %}{% block studio_content %}
+{% if resolved %}
+  {% studio_header_actions title="Send service announcement" subtitle=resolved.scope_label back_url=resolved.back_url back_label=resolved.back_label|default:"Back" %}{% endstudio_header_actions %}
+{% else %}
+  {% studio_header_actions title="Send service announcement" subtitle="Audience unavailable" %}{% endstudio_header_actions %}
+{% endif %}
+
+{% if adapter_error %}
+<div class="rounded-lg border border-red-500/40 bg-red-500/10 p-4 text-sm text-foreground" role="alert" data-testid="announcement-adapter-error">
+  {{ adapter_error }}
+</div>
+{% else %}
+<div class="space-y-6 max-w-3xl">
+  {% if errors %}
+  <div class="rounded-lg border border-red-500/40 bg-red-500/10 p-4" role="alert" data-testid="announcement-errors">
+    <p class="text-sm font-medium text-foreground">Could not process announcement.</p>
+    <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+      {% for error in errors %}
+      <li>{{ error }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  <section class="rounded-lg border border-border bg-card p-5" aria-labelledby="audience-summary-heading" data-testid="announcement-audience-summary">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 id="audience-summary-heading" class="text-sm font-semibold text-foreground">{{ resolved.scope_label }}</h2>
+        <p class="mt-1 text-xs text-muted-foreground">Selected audience: {{ resolved.audience_label }}</p>
+      </div>
+      <div class="rounded-lg border border-border bg-secondary px-3 py-2 text-right">
+        <span class="block text-lg font-semibold text-foreground" data-testid="announcement-recipient-count">{{ resolved.recipients|length }}</span>
+        <span class="block text-xs text-muted-foreground">eligible recipient{{ resolved.recipients|length|pluralize }}</span>
+      </div>
+    </div>
+  </section>
+
+  {% if preview %}
+  <section class="rounded-lg border border-border bg-card p-5 space-y-4" aria-labelledby="preview-heading" data-testid="announcement-preview-panel">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <div>
+        <h2 id="preview-heading" class="text-sm font-semibold text-foreground">Preview before sending</h2>
+        <p class="text-xs text-muted-foreground">
+          To: {{ preview.audience_label }} · {{ preview.recipient_count }} recipient{{ preview.recipient_count|pluralize }}
+        </p>
+      </div>
+      {% studio_status_badge "draft" "Preview" %}
+    </div>
+    <div>
+      <p class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Subject</p>
+      <p class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-preview-subject">{{ preview.subject }}</p>
+    </div>
+    <div class="rounded-lg border border-border bg-secondary/40 p-4 text-sm text-foreground" data-testid="announcement-preview-body">
+      {{ preview.body_html }}
+    </div>
+    <form method="post" class="flex flex-wrap items-center gap-3 pt-2">
+      {% csrf_token %}
+      {% if draft %}<input type="hidden" name="draft_id" value="{{ draft.pk }}">{% endif %}
+      <input type="hidden" name="audience_mode" value="{{ preview.audience_mode }}">
+      <input type="hidden" name="subject" value="{{ preview.subject }}">
+      <input type="hidden" name="body" value="{{ preview.body }}">
+      <button type="submit" name="action" value="send" {% if not preview.can_send %}disabled{% endif %}
+              class="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              data-testid="announcement-confirm-send">
+        Send to {{ preview.recipient_count }} recipient{{ preview.recipient_count|pluralize }}
+      </button>
+      <button type="submit" name="action" value="draft"
+              class="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-border bg-secondary px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              data-testid="announcement-save-draft-from-preview">
+        Save draft
+      </button>
+    </form>
+  </section>
+  {% endif %}
+
+  <form method="post" class="rounded-lg border border-border bg-card p-5 space-y-4" data-testid="announcement-compose-form">
+    {% csrf_token %}
+    {% if draft %}<input type="hidden" name="draft_id" value="{{ draft.pk }}">{% endif %}
+    <div>
+      <label for="announcement-audience" class="block text-sm font-medium text-foreground mb-1">Audience</label>
+      <select id="announcement-audience" name="audience_mode" class="w-full min-h-[44px] rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" data-testid="announcement-audience-select">
+        {% for option in resolved.options %}
+        <option value="{{ option.key }}" {% if option.key == resolved.audience_mode %}selected{% endif %}>
+          {{ option.label }} ({{ option.count }})
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="announcement-subject" class="block text-sm font-medium text-foreground mb-1">Subject</label>
+      <input id="announcement-subject" name="subject" type="text" maxlength="200" required value="{{ subject }}"
+             placeholder="e.g. Updated Zoom link or session notes"
+             class="w-full min-h-[44px] rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+             data-testid="announcement-subject-input">
+    </div>
+    <div>
+      <label for="announcement-body" class="block text-sm font-medium text-foreground mb-1">Message (Markdown)</label>
+      <textarea id="announcement-body" name="body" rows="8" required
+                placeholder="Write a concise service update for registered participants..."
+                class="w-full rounded-lg border border-border bg-secondary px-3 py-2 font-mono text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                data-testid="announcement-body-input">{{ body }}</textarea>
+    </div>
+    <p class="text-xs text-muted-foreground">
+      Sent via Relay to eligible recipients with suppression checks and per-recipient deduplication. Marketing preferences are unchanged.
+    </p>
+    <div class="flex flex-wrap items-center gap-3 pt-1">
+      <button type="submit" name="action" value="preview"
+              class="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              data-testid="announcement-preview-submit">
+        Preview &amp; send
+      </button>
+      <button type="submit" name="action" value="draft"
+              class="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-border bg-secondary px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              data-testid="announcement-draft-submit">
+        Save draft
+      </button>
+    </div>
+  </form>
+
+  <section class="space-y-3" aria-labelledby="announcement-history-heading">
+    <h2 id="announcement-history-heading" class="text-sm font-semibold text-foreground">Announcement history</h2>
+    <div class="{% studio_list_class 'wrapper' %}">
+      <table class="{% studio_list_class 'table' %}">
+        <thead class="{% studio_list_class 'thead' %}">
+          <tr>
+            <th class="{% studio_list_class 'th' %}">Subject</th>
+            <th class="{% studio_list_class 'th' %}">Status</th>
+            <th class="{% studio_list_class 'th' %}">Delivered</th>
+            <th class="{% studio_list_class 'th' 'right' %}">Created</th>
+          </tr>
+        </thead>
+        <tbody class="{% studio_list_class 'tbody' %}">
+          {% for item in history %}
+          <tr class="{% studio_list_class 'row' %}" data-testid="scope-announcement-history-row">
+            <td class="px-6 py-3 text-sm font-medium text-foreground" data-label="Subject">
+              <a href="{% url 'community_base_mail_announcement_detail' announcement_id=item.pk %}" class="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                {{ item.subject }}
+              </a>
+            </td>
+            <td class="px-6 py-3 text-sm" data-label="Status">
+              {% studio_status_badge item.status item.get_status_display %}
+            </td>
+            <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Delivered">
+              {{ item.sent_count }}/{{ item.recipient_count }}{% if item.suppressed_count %} ({{ item.suppressed_count }} suppressed){% endif %}
+            </td>
+            <td class="px-6 py-3 text-right text-sm text-muted-foreground" data-label="Created">
+              {{ item.created_at|date:"M d, Y H:i" }}
+            </td>
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="4" class="px-6 py-6 text-center text-sm text-muted-foreground">No announcements sent for this audience yet.</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endif %}
+{% endblock %}{% endblock %}

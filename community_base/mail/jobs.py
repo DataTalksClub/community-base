@@ -62,3 +62,24 @@ def replay_unsubscribe(context: JobContext, payload: JobPayload) -> None:
     from community_base.jobs.runner import RetryableJobError
 
     raise RetryableJobError("relay_unavailable")
+
+
+@register_handler("cb_mail.send_service_announcement")
+def send_service_announcement(context: JobContext, payload: JobPayload) -> None:
+    del context
+    raw_id = payload.get("announcement_id")
+    if not isinstance(raw_id, str):
+        raise PermanentJobError("invalid_service_announcement_payload")
+    try:
+        announcement_id = uuid.UUID(raw_id)
+    except ValueError as error:
+        raise PermanentJobError("invalid_service_announcement_payload") from error
+    from community_base.mail.announcements import (
+        AnnouncementError,
+        deliver_service_announcement,
+    )
+
+    try:
+        deliver_service_announcement(announcement_id)
+    except AnnouncementError as error:
+        raise PermanentJobError("service_announcement_not_found") from error
