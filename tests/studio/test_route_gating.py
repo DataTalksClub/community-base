@@ -96,6 +96,7 @@ def test_mounted_destinations_render_in_the_shell(with_optional_studio_urls):
         "users",
         "knowledge-base-pages",
         "mail",
+        "announcements",
     ]
 
 

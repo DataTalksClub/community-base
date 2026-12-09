@@ -21,6 +21,17 @@ def register_studio() -> None:
                     ),
                     order=40,
                 ),
+                Destination(
+                    key="announcements",
+                    title="Announcements",
+                    url_name="community_base_mail_announcements",
+                    route_names=(
+                        "community_base_mail_announcements",
+                        "community_base_mail_announcement_compose",
+                        "community_base_mail_announcement_detail",
+                    ),
+                    order=45,
+                ),
             ),
         )
     )

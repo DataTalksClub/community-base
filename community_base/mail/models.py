@@ -119,3 +119,110 @@ class CallbackEvent(models.Model):
 
     def __str__(self) -> str:
         return self.event_id
+
+
+class ServiceAnnouncement(models.Model):
+    """One staff-authored service announcement sent to an event, series, or cohort audience."""
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        QUEUED = "queued", "Queued"
+        SENT = "sent", "Sent"
+        PARTIAL = "partial", "Partially sent"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    scope_type = models.CharField(max_length=32)
+    scope_id = models.CharField(max_length=128)
+    scope_label = models.CharField(max_length=300, blank=True, default="")
+    audience_mode = models.CharField(max_length=32, default="confirmed")
+    subject = models.CharField(max_length=200)
+    body = models.TextField()
+    body_html = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.DRAFT,
+        db_index=True,
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="authored_service_announcements",
+    )
+    idempotency_key = models.CharField(max_length=200, unique=True)
+    recipient_count = models.PositiveIntegerField(default=0)
+    sent_count = models.PositiveIntegerField(default=0)
+    suppressed_count = models.PositiveIntegerField(default=0)
+    failed_count = models.PositiveIntegerField(default=0)
+    queued_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "id")
+        indexes = [
+            models.Index(
+                fields=("scope_type", "scope_id", "created_at"),
+                name="cb_mail_ann_scope_created",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.scope_type}:{self.scope_id} - {self.subject}"
+
+
+class ServiceAnnouncementRecipient(models.Model):
+    """Per-recipient delivery state and dedupe record for a ServiceAnnouncement."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        SENT = "sent", "Sent"
+        SUPPRESSED = "suppressed", "Suppressed"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    announcement = models.ForeignKey(
+        ServiceAnnouncement,
+        on_delete=models.CASCADE,
+        related_name="recipients",
+    )
+    recipient_email = models.EmailField(max_length=254)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    reason_code = models.CharField(max_length=128, blank=True, default="")
+    delivery = models.ForeignKey(
+        EmailDelivery,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="service_announcement_recipients",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("announcement", "recipient_email"),
+                name="cb_mail_ann_recipient_uq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.announcement_id}:{self.status}"

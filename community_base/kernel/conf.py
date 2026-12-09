@@ -107,6 +107,7 @@ DEFAULTS = {
     "RELAY_BASE_URL": "",
     "RELAY_SUBMIT_ASYNC": True,
     "RELAY_WEBHOOK_SECRET": "",
+    "SERVICE_ANNOUNCEMENT_ADAPTER": None,
     "SITE_URL": "",
     "STUDIO_TITLE": "Community Studio",
     "STUDIO_AUDIT_WRITER": "community_base.studio.audit.discard_audit_event",

@@ -1,0 +1,87 @@
+{% extends "community_base/studio/base.html" %}
+{% load studio_filters %}
+
+{% block studio_title %}{{ announcement.subject }}{% endblock %}
+
+{% block content %}{% block studio_content %}
+{% url 'community_base_mail_announcement_compose' scope_type=announcement.scope_type scope_id=announcement.scope_id as compose_url %}
+{% studio_header_actions title=announcement.subject subtitle=announcement.scope_label|default:announcement.scope_id back_url=compose_url back_label="Back to compose" %}{% endstudio_header_actions %}
+
+<div class="space-y-6 max-w-3xl">
+  <section class="rounded-lg border border-border bg-card p-5" aria-labelledby="delivery-summary-heading" data-testid="announcement-delivery-summary">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h2 id="delivery-summary-heading" class="text-sm font-semibold text-foreground">Delivery summary</h2>
+      {% studio_status_badge announcement.status announcement.get_status_display %}
+    </div>
+    <dl class="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+      <div>
+        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Recipients</dt>
+        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.recipient_count }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Sent</dt>
+        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.sent_count }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Suppressed</dt>
+        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.suppressed_count }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Failed</dt>
+        <dd class="mt-1 text-base font-semibold text-foreground">{{ announcement.failed_count }}</dd>
+      </div>
+    </dl>
+    {% if announcement.status == "draft" %}
+    <div class="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-4">
+      <form method="post">
+        {% csrf_token %}
+        <button type="submit" name="action" value="send"
+                class="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                data-testid="announcement-detail-send">
+          Send now
+        </button>
+      </form>
+      <a href="{{ compose_url }}?draft={{ announcement.pk }}"
+         class="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-border bg-secondary px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        Edit draft
+      </a>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="rounded-lg border border-border bg-card p-5 space-y-2" aria-labelledby="message-body-heading">
+    <h2 id="message-body-heading" class="text-sm font-semibold text-foreground">Message</h2>
+    <div class="text-sm text-foreground" data-testid="announcement-detail-body">
+      {{ announcement.body_html|safe }}
+    </div>
+  </section>
+
+  <section class="space-y-3" aria-labelledby="recipient-statuses-heading">
+    <h2 id="recipient-statuses-heading" class="text-sm font-semibold text-foreground">Recipient results</h2>
+    <div class="{% studio_list_class 'wrapper' %}">
+      <table class="{% studio_list_class 'table' %}">
+        <thead class="{% studio_list_class 'thead' %}">
+          <tr>
+            <th class="{% studio_list_class 'th' %}">Recipient</th>
+            <th class="{% studio_list_class 'th' %}">Status</th>
+            <th class="{% studio_list_class 'th' %}">Reason</th>
+          </tr>
+        </thead>
+        <tbody class="{% studio_list_class 'tbody' %}">
+          {% for row in recipient_rows %}
+          <tr class="{% studio_list_class 'row' %}" data-testid="announcement-recipient-row">
+            <td class="px-6 py-3 text-sm font-mono text-foreground" data-label="Recipient">{{ row.masked_email }}</td>
+            <td class="px-6 py-3 text-sm" data-label="Status">{% studio_status_badge row.status row.status_display %}</td>
+            <td class="px-6 py-3 text-sm text-muted-foreground" data-label="Reason">{{ row.reason_code|default:"-" }}</td>
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="3" class="px-6 py-6 text-center text-sm text-muted-foreground">No recipients recorded yet.</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}{% endblock %}
