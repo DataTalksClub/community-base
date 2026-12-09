@@ -31,6 +31,7 @@ def register_studio() -> None:
                         "community_base_mail_announcement_detail",
                     ),
                     order=45,
+                    feature_flag="SERVICE_ANNOUNCEMENT_ADAPTER",
                 ),
             ),
         )

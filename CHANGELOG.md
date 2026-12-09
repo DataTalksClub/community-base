@@ -2,6 +2,10 @@
 
 ## 0.5.46
 
+- The announcement Studio routes and the Announcements menu entry exist only where the
+  site sets `SERVICE_ANNOUNCEMENT_ADAPTER`; a site that has not adopted the flow
+  mounts and resolves nothing. Event lock queries lock the base row only
+  (`of=("self",)`) so nullable `select_related` joins work on PostgreSQL.
 - Staff can send one service announcement to everyone registered for an event, a
   series or a cohort (intake `5e92fca7`). A site supplies the audience through
   `SERVICE_ANNOUNCEMENT_ADAPTER`; Studio gets compose, preview, draft and
@@ -27,6 +31,10 @@
 - Course events reconcile into their `EventSeries` idempotently through
   `community_base.events.series_sync`, and `community_base.events.reminder_engine`
   runs AISL's 24 hour and 20 minute reminder cycle behind a site adapter.
+- `community_base.events.reminder_planning` plans one reminder per registration
+  through `plan_due_reminders` and keeps pending reminders in step with
+  rescheduled or cancelled events through `reconcile_pending_reminders`, each
+  inside its own transaction.
 - Migration `cb_mail.0007` adds the announcement submission job, Relay's
   acceptance time and the `suppressed` announcement status.
 

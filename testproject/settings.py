@@ -127,6 +127,7 @@ COMMUNITY_BASE = {
     "RELAY_BASE_URL": "",
     "RELAY_WEBHOOK_SECRET": "test-relay-webhook-secret",
     "SITE_URL": "http://testserver",
+    "SERVICE_ANNOUNCEMENT_ADAPTER": "tests.mail.test_service_announcements.FakeAnnouncementAdapter",
     "STUDIO_TITLE": "Community Base Studio",
     "STUDIO_AUDIT_WRITER": "community_base.studio.audit.discard_audit_event",
     "USER_TAGS_ACCESSOR": "testproject.studio_tags.TestUserTagsAccessor",
