@@ -80,9 +80,10 @@ The `memory` backend records one `MemoryBatch` in its `outbox` per batch. A back
 ## Service announcements
 
 `community_base.mail.announcements` sends a staff-authored message to everyone registered for an
-event, a series or a cohort. A site supplies the audience through `SERVICE_ANNOUNCEMENT_ADAPTER`,
-an object with `resolve_audience(scope_type, scope_id, audience_mode)` returning a
-`ResolvedAudience`.
+event, a series or a cohort. A site supplies the audience through `SERVICE_ANNOUNCEMENT_ADAPTER`: a
+dotted path to an adapter class, which the package instantiates, a dotted path to a zero-argument
+factory, or an adapter instance. The adapter has `resolve_audience(scope_type, scope_id,
+audience_mode)` returning a `ResolvedAudience`.
 
 Queueing freezes the audience: one `ServiceAnnouncementRecipient` and one durable delivery per
 recipient, deduplicated by address, with consent decided by `MAIL_PREFERENCE_RESOLVER` at that

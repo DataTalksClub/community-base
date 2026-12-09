@@ -10,6 +10,7 @@ from community_base.mail.announcements import (
     AudienceOption,
     ResolvedAudience,
     deliver_service_announcement,
+    get_announcement_adapter,
     preview_announcement,
     queue_service_announcement,
     save_announcement_draft,
@@ -70,6 +71,34 @@ def _suppress_resolver(*, purpose, category, to, user):
     if to == "suppressed@example.test":
         return "suppressed_bounce"
     return True
+
+
+def test_a_dotted_path_naming_an_adapter_class_is_instantiated(settings):
+    # A site configures the adapter as a dotted path. A class already carries
+    # an unbound resolve_audience, so only recognizing the class itself tells
+    # it apart from a configured instance; returning the class would call the
+    # method without an adapter.
+    settings.COMMUNITY_BASE["SERVICE_ANNOUNCEMENT_ADAPTER"] = (
+        "tests.mail.test_service_announcements.FakeAnnouncementAdapter"
+    )
+
+    adapter = get_announcement_adapter()
+
+    assert isinstance(adapter, FakeAnnouncementAdapter)
+    assert adapter.resolve_audience("event", "42").recipients == ()
+
+
+def test_a_dotted_path_naming_an_adapter_factory_is_called(settings):
+    settings.COMMUNITY_BASE["SERVICE_ANNOUNCEMENT_ADAPTER"] = (
+        "tests.mail.test_service_announcements._adapter_factory"
+    )
+
+    adapter = get_announcement_adapter()
+
+    assert isinstance(adapter, FakeAnnouncementAdapter)
+    assert [
+        recipient.email for recipient in adapter.resolve_audience("event", "42").recipients
+    ] == ["alice@example.test", "suppressed@example.test"]
 
 
 @pytest.mark.django_db

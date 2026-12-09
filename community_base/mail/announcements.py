@@ -75,7 +75,9 @@ def get_announcement_adapter() -> AnnouncementAdapter:
     if configured is None:
         raise ImproperlyConfigured("SERVICE_ANNOUNCEMENT_ADAPTER is not configured.")
     target = resolve(configured) if isinstance(configured, str) else configured
-    if callable(target) and not hasattr(target, "resolve_audience"):
+    # A class carries its unbound resolve_audience, so only the class check
+    # tells it from a configured instance.
+    if isinstance(target, type) or (callable(target) and not hasattr(target, "resolve_audience")):
         target = target()
     return target
 
