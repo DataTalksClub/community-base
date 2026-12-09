@@ -371,8 +371,11 @@ def queue_service_announcement(
     Nothing is sent here and no recipient gets a delivery job. The frozen
     audience is what the submission job later hands to Relay as one batch.
     """
+    # The lock names the announcement row alone. The submission job is read in
+    # the same query and is a nullable relation, and PostgreSQL rejects a row
+    # lock that reaches the nullable side of an outer join.
     announcement = (
-        ServiceAnnouncement.objects.select_for_update()
+        ServiceAnnouncement.objects.select_for_update(of=("self",))
         .select_related("submission_job")
         .filter(pk=announcement_id)
         .first()

@@ -385,3 +385,27 @@ def test_guard_a_recipient_the_resolver_cannot_classify_queues_nothing(relay, ad
     assert relay.calls == []
     draft.refresh_from_db()
     assert draft.status == ServiceAnnouncement.Status.DRAFT
+
+
+@pytest.mark.django_db(transaction=True)
+def test_guard_queueing_locks_the_announcement_row_alone(relay, adapter, monkeypatch):
+    # Queueing reads the submission job in the query that locks the
+    # announcement. That relation is nullable, and PostgreSQL rejects a row
+    # lock that reaches the nullable side of an outer join, so a deployed site
+    # could not queue anything. SQLite, the test engine, ignores row locks and
+    # cannot fail here, so the guard reads the lock the query asks for.
+    locks = []
+    select_for_update = ServiceAnnouncement.objects.select_for_update
+
+    def recording(*args, **kwargs):
+        locks.append(kwargs)
+        return select_for_update(*args, **kwargs)
+
+    monkeypatch.setattr(ServiceAnnouncement.objects, "select_for_update", recording)
+    draft = _draft()
+
+    announcement, was_queued = queue_service_announcement(draft.pk)
+
+    assert was_queued is True
+    assert announcement.submission_job_id == _submission_job().pk
+    assert locks == [{"of": ("self",)}]
