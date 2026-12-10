@@ -12,6 +12,8 @@ GUARDED_HANDLERS = (
     "coursework.send_peer_review_deadline_reminders",
     "coursework.close_due_deadlines",
     "coursework.deadline_action",
+    "coursework.queue_deadline_reminders",
+    "coursework.deadline_reminder",
 )
 GUARDED_OPERATIONS = (
     "try_form_batch",

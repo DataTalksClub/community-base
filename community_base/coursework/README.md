@@ -331,6 +331,38 @@ Register the schedule through the site's shared scheduler integration. The
 `COMMUNITY_BASE["JOBS_PARALLEL_HANDLERS"] = ("coursework.deadline_action",)` and run the due-job
 worker to process the independent follow-ups in parallel.
 
+Staff actions can use the same event identities by calling
+`coursework.deadlines.queue_deadline_followups(stage, target_id)` within the transaction that
+successfully changed the state. Queue assignment mail once review assignments exist, and queue
+results and certificate actions once the official project result is final. A manual action and
+the deadline sweep deduplicate against the same durable job intents.
+
+## Reminder schedule for dated coursework
+
+The `coursework.queue_deadline_reminders` schedule checks every five minutes. It queues a
+homework and project submission reminder one day before the published deadline. Peer reviews
+get a reminder halfway between assignment and the published review deadline, and one day before
+that deadline. Checkpoints in the same five-minute scheduler slot are coalesced. Short review
+windows use the midpoint when the day-before reminder would precede assignment. Reminders use the
+published deadline. The 12-hour grace still applies to closure.
+
+Use the same rollout date and automation switch as deadline closing. After an outage, catch
+up on the most recent checkpoint if its deadline is still in the future. Older reminder jobs
+expire as soon as the next checkpoint arrives. The sweep skips checkpoints before rollout.
+
+Set `COMMUNITY_BASE["COURSEWORK_REMINDER_BACKEND"]` to a dotted module or class with these methods:
+
+- `candidates(stage, now)` returns `ReminderTarget(target_id, deadline, opened_at=None)` rows
+  for currently open, dated coursework with a future published deadline. Provide the review
+  assignment time in `opened_at` for midpoint calculation. Stages reuse `DeadlineStage`.
+- `send_reminder(stage, target_id, deadline, checkpoint, reference)` reloads the assignment and
+  verifies its state and published deadline, then selects the current incomplete recipients
+  immediately before any send. Submit just one Relay batch per event with the supplied reference,
+  retaining stable per-recipient keys for retries. Skip obsolete reminders and empty recipient sets.
+
+`ReminderTarget` and `ReminderCheckpoint` are in `community_base.coursework.deadline_reminders`.
+Sites using sync workers can run `coursework.deadline_reminder` in parallel via the usual job setting.
+
 ## Notifications
 
 `community_base/coursework/notifications.py` covers the four event-driven purposes, each a plain

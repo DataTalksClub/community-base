@@ -39,7 +39,12 @@ class CourseworkConfig(AppConfig):
         # reminders.py's three handlers already are, or a pooled site never registers it (every
         # other import of pooling.py is a lazy, function-local import to break an import cycle
         # with review.py/projects.py -- see those modules for why).
-        from community_base.coursework import deadlines, pooling, reminders  # noqa: F401
+        from community_base.coursework import (  # noqa: F401
+            deadline_reminders,
+            deadlines,
+            pooling,
+            reminders,
+        )
 
         if apps.is_installed("community_base.content_sync"):
             from community_base.content_sync.parsers import register_parser

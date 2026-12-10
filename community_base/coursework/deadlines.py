@@ -60,12 +60,10 @@ FOLLOW_UP = {
 }
 
 
-def _get_backend():
-    configured = get("COURSEWORK_DEADLINE_BACKEND")
+def load_coursework_backend(setting, methods):
+    configured = get(setting)
     if configured is None:
-        from community_base.coursework.deadline_backend import SharedDeadlineBackend
-
-        return SharedDeadlineBackend()
+        return None
     if isinstance(configured, str):
         try:
             configured = import_module(configured)
@@ -75,10 +73,21 @@ def _get_backend():
             configured = import_string(configured)
     if isinstance(configured, type):
         configured = configured()
-    for method in ("candidates", "transition", "run_action"):
+    for method in methods:
         if not callable(getattr(configured, method, None)):
-            raise ImproperlyConfigured(f"COURSEWORK_DEADLINE_BACKEND must provide {method}().")
+            raise ImproperlyConfigured(f"{setting} must provide {method}().")
     return configured
+
+
+def _get_backend():
+    backend = load_coursework_backend(
+        "COURSEWORK_DEADLINE_BACKEND", ("candidates", "transition", "run_action")
+    )
+    if backend is not None:
+        return backend
+    from community_base.coursework.deadline_backend import SharedDeadlineBackend
+
+    return SharedDeadlineBackend()
 
 
 def _dispatch_action(action: DeadlineAction, target_id: int) -> None:
@@ -87,6 +96,12 @@ def _dispatch_action(action: DeadlineAction, target_id: int) -> None:
         f"coursework.deadline:{action}:{target_id}",
         {"action": str(action), "target_id": target_id},
     )
+
+
+def queue_deadline_followups(stage: DeadlineStage, target_id: int) -> None:
+    """Persist the stage's usual follow-ups inside the successful state change transaction."""
+    for action in FOLLOW_UP[stage]:
+        _dispatch_action(action, target_id)
 
 
 def close_due_deadlines(*, now=None) -> dict[str, int]:
@@ -109,8 +124,7 @@ def close_due_deadlines(*, now=None) -> dict[str, int]:
                 with transaction.atomic():
                     changed = backend.transition(stage, target_id, now)
                     if changed:
-                        for action in FOLLOW_UP[stage]:
-                            _dispatch_action(action, target_id)
+                        queue_deadline_followups(stage, target_id)
                 closed[stage] += int(changed)
             except Exception as error:
                 failures += 1

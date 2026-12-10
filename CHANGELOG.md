@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.54
+
+- Schedule targeted homework, project submission, and peer-review reminders,
+  and share durable notification jobs between manual and scheduled closeout (#432).
+
 ## 0.5.53
 
 - Share automatic closure of dated homework, project submissions and peer reviews,
