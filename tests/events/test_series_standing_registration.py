@@ -537,6 +537,7 @@ def test_ending_the_registration_drops_future_sessions_and_keeps_the_rest(
     via_series = session(collection, 2)
     skipped = session(collection, 3)
     attended = session(collection, 4)
+    in_progress = session(collection, 6)
     past = session(
         collection,
         5,
@@ -547,6 +548,10 @@ def test_ending_the_registration_drops_future_sessions_and_keeps_the_rest(
     register_for_event(attended, member)
     register_for_series(collection, member)
     unregister_from_event(skipped, member)
+    now = timezone.now()
+    Event.objects.filter(pk=in_progress.pk).update(
+        start_datetime=now - timedelta(minutes=15), end_datetime=now + timedelta(minutes=45)
+    )
     EventRegistration.objects.filter(event=attended, user=member).update(
         status=EventRegistration.Status.ATTENDED
     )
@@ -581,6 +586,7 @@ def test_ending_the_registration_drops_future_sessions_and_keeps_the_rest(
     # Already settled: skipped by the member, attended, or over.
     assert status_of(member, skipped) == EventRegistration.Status.CANCELLED
     assert status_of(member, attended) == EventRegistration.Status.ATTENDED
+    assert status_of(member, in_progress) == EventRegistration.Status.CONFIRMED
     past_seat.refresh_from_db()
     assert past_seat.status == EventRegistration.Status.CONFIRMED
     assert len(received) == 1

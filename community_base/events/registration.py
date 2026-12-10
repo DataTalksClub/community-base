@@ -444,10 +444,9 @@ def register_for_series(series, user):
 def cancel_series_registration(series, user):
     """End ``user``'s standing registration for ``series``.
 
-    The standing row goes, and with it the per-session skips it explained, so a
-    later registration starts clean.  Sessions still to come lose the seats the
-    standing registration created; a seat the member took directly, before or
-    beside the series, is not this registration's to cancel and stays.
+    The standing row and its per-session opt-out records are removed. A seat
+    the member skipped stays cancelled on rejoin. Only seats created by this
+    standing registration for sessions that have yet to start are cancelled.
     """
     _require_member(user)
     series = EventSeries.objects.select_for_update(no_key=True).get(pk=series.pk)
@@ -464,11 +463,13 @@ def cancel_series_registration(series, user):
     )
     releaser = _seat_releaser()
     cancelled = []
+    now = timezone.now()
     for seat in seats:
         if (
             not is_series_seat(seat)
             or seat.acquisition_metadata.get("series_id", series.pk) != series.pk
             or not seat.event.is_upcoming
+            or seat.event.start_datetime <= now
         ):
             continue
         if releaser(seat):
