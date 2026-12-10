@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.50
+
+- Invite eligible course registrants who could not get a standing series seat
+  (intake `5e92fca7`). An active seat, cancellation, or explicit occurrence
+  opt-out still excludes the recipient. Adapters can identify a recipient by
+  account ID and reuse the exclusion check at delivery time.
+
 ## 0.5.49
 
 - A series registration stands for every session (intake `5e92fca7`, follow-up).

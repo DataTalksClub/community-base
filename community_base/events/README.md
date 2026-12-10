@@ -133,10 +133,15 @@ You can provide these optional callables:
 - `EVENT_SEAT_RELEASER(registration)` ends one seat the standing registration created and returns
   whether it changed. The default cancels an active seat.
 - `EVENT_SERIES_AUDIENCE_PROVIDER(series, event)` returns the relevant derived audiences
-  (`SeriesAudience(key, recipients, label)` of `AudienceRecipient(email, context)`).
+  (`SeriesAudience(key, recipients, label)` of `AudienceRecipient(email, context, user_id)`).
+  Provide the account ID when known to match a seat or skip across addresses.
 - `EVENT_AUDIENCE_INVITATION_MAILER(event, invitations)` records the site's mail for the
   invitations it is given and settles each with `record_invitation_outcome`, inside the job's
-  transaction. `community_base.events.E001` reports a provider without a mailer.
+  transaction. Before submitting asynchronous mail, adapters can recheck current seats,
+  cancellations and skips with `occurrence_invitation_exclusions(event)` and apply their own
+  access and equivalent-mail checks. A standing registration with no occurrence seat does
+  not exclude an eligible recipient. `community_base.events.E001` reports a provider without a
+  mailer.
 - `EVENT_BANNER_GENERATOR` returns a banner URL.
 - `EVENT_WRITEUP_RESOLVER` returns a dictionary with `url` and `title`.
 - `EVENT_RECORDING_PROCESSOR` converts an opaque provider reference into safe recording URLs.

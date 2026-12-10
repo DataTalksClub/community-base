@@ -258,6 +258,49 @@ def test_reconciliation_seats_standing_signup_before_course_audience_is_invited(
     assert invited_emails(occurrence) == {"cohort-only@example.com"}
 
 
+def test_standing_registration_without_a_seat_still_gets_one_invitation(invited, settings):
+    mailer, cohorts = invited
+    collection = series()
+    occurrence = session(collection, status="draft")
+    member = user("standing@example.com")
+    expired = user("expired@example.com")
+    skipped = user("skipped@example.com")
+    for account in (member, expired, skipped):
+        register_for_series(collection, account)
+    EventRegistration.objects.create(
+        event=occurrence,
+        user=expired,
+        original_email=expired.email,
+        normalized_email=expired.email,
+        status=EventRegistration.Status.EXPIRED,
+    )
+    SeriesOccurrenceOptOut.objects.create(series=collection, event=occurrence, user=skipped)
+    cohorts[collection.pk] = (
+        SeriesAudience(
+            key="cohort:1",
+            recipients=[
+                AudienceRecipient(member.email, user_id=member.pk),
+                AudienceRecipient(member.email.upper()),
+                AudienceRecipient(expired.email),
+                AudienceRecipient("alias@example.com", user_id=skipped.pk),
+            ],
+        ),
+    )
+    settings.COMMUNITY_BASE = {
+        **settings.COMMUNITY_BASE,
+        "EVENT_ENROLLMENT_GATE": lambda _user, _event: False,
+    }
+
+    publish_event(occurrence)
+    run(queued(occurrence))
+    run(queued(occurrence))
+
+    assert not EventRegistration.objects.filter(event=occurrence, user=member).exists()
+    assert invited_emails(occurrence) == {member.email, expired.email}
+    assert EmailDelivery.objects.filter(purpose="events.session_invitation").count() == 2
+    assert len(mailer.calls) == 1
+
+
 @pytest.mark.parametrize("surface", ["api", "studio"])
 @pytest.mark.parametrize("operation", ["publish", "attach"])
 def test_operator_event_edit_triggers_invitation_for_a_new_occurrence(
@@ -299,7 +342,7 @@ def test_operator_event_edit_triggers_invitation_for_a_new_occurrence(
 
 
 def test_nobody_is_invited_to_a_session_they_are_already_part_of(invited):
-    """A seat of any state, or the standing registration, already reaches them."""
+    """A seat, occurrence cancellation, or explicit opt-out covers the recipient."""
     _mailer, cohorts = invited
     collection = series()
     first = session(collection)
@@ -336,9 +379,8 @@ def test_nobody_is_invited_to_a_session_they_are_already_part_of(invited):
     publish_event(draft)
     run(queued(draft))
 
-    # The standing registrant was seated by the publish; the skipped one asked
-    # not to be; a seat in any state already reaches its holder; the
-    # course-only registrant is the one who is invited.
+    # Publication seated the standing registrant. The course-only member is
+    # the only recipient without a seat, cancellation or opt-out.
     assert invited_emails(draft) == {"course-only@example.com"}
 
 

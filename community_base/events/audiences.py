@@ -12,8 +12,9 @@ everything else:
   announced before this existed, or is linked in bulk by a backfill;
 - the record: one ``EventAudienceInvitation`` row per person and session, unique
   in the database, so a retry, a replay or a second audience never invites twice;
-- the overlap: nobody is invited to a session they hold a seat for, or that
-  their standing registration already covers;
+- the overlap: nobody is invited to a session they already hold a seat for or
+  explicitly skipped. A standing registration can have no seat for a session;
+  it does not, by itself, replace an invitation;
 - the retry: the work is one durable job per session and series, and the site's
   mailer runs inside its transaction, so a failure leaves no half-invited state.
 
@@ -30,13 +31,19 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
 from django.utils import timezone
 
-from community_base.events.models import Event, EventAudienceInvitation, EventRegistration
+from community_base.events.models import (
+    Event,
+    EventAudienceInvitation,
+    EventRegistration,
+    SeriesOccurrenceOptOut,
+)
 from community_base.jobs.dispatch import dispatch_after_commit
 from community_base.kernel.hooks import configured_callable
 
@@ -50,6 +57,13 @@ AUDIENCE_KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 #: reaches a course cohort, not a contact list; a runaway query must not turn
 #: one publish into a campaign.
 MAX_AUDIENCE_RECIPIENTS = 20_000
+_SEAT_OR_CANCELLATION = (
+    EventRegistration.Status.PENDING_VERIFICATION,
+    EventRegistration.Status.CONFIRMED,
+    EventRegistration.Status.ATTENDED,
+    EventRegistration.Status.NO_SHOW,
+    EventRegistration.Status.CANCELLED,
+)
 
 
 @dataclass(frozen=True)
@@ -58,6 +72,7 @@ class AudienceRecipient:
 
     email: str
     context: Mapping[str, Any] = field(default_factory=dict)
+    user_id: int | str | UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -154,11 +169,14 @@ def _linked_audiences(series, event):
 
 
 def _usable_recipients(recipients):
-    """``(address, context)`` for each recipient that can be mailed, and how many cannot."""
+    """Normalized address, context, and optional account ID for each usable recipient."""
     rows = []
     invalid = 0
     for recipient in recipients:
         if not isinstance(recipient, AudienceRecipient) or not isinstance(recipient.email, str):
+            invalid += 1
+            continue
+        if recipient.user_id is not None and not isinstance(recipient.user_id, (int, str, UUID)):
             invalid += 1
             continue
         email = recipient.email.strip().lower()
@@ -169,18 +187,36 @@ def _usable_recipients(recipients):
         except (ValidationError, TypeError, ValueError):
             invalid += 1
             continue
-        rows.append((email, context))
+        rows.append((email, context, recipient.user_id))
     return rows, invalid
+
+
+def occurrence_invitation_exclusions(event) -> tuple[set[str], set[int | str | UUID]]:
+    """Addresses and accounts covered by a seat or explicit session cancellation or skip."""
+    addresses = set()
+    accounts = set()
+    seats = event.registrations.filter(status__in=_SEAT_OR_CANCELLATION).values_list(
+        "user_id", "user__email", "normalized_email"
+    )
+    for user_id, account_email, seat_email in seats:
+        if user_id is not None:
+            accounts.add(user_id)
+        addresses.update(email.strip().lower() for email in (account_email, seat_email) if email)
+    skips = SeriesOccurrenceOptOut.objects.filter(event=event).values_list("user_id", "user__email")
+    for user_id, email in skips:
+        accounts.add(user_id)
+        if email:
+            addresses.add(email.strip().lower())
+    return addresses, accounts
 
 
 @transaction.atomic
 def invite_linked_audiences(event_id, *, series_id=None) -> InvitationReport:
     """Invite every derived audience of the event's series to the event, once each.
 
-    The body of the ``events.invite_audiences`` job.  It reads who is seated,
-    who holds a standing registration and who was already invited at the moment
-    it runs, writes the rows that are still missing, and hands exactly those to
-    the site's mailer in the same transaction.
+    The body of the ``events.invite_audiences`` job. It reads current seats,
+    skips and previous invitations, writes the missing invitations, and hands
+    those to the site's mailer in the same transaction.
     """
     try:
         event = (
@@ -199,14 +235,7 @@ def invite_linked_audiences(event_id, *, series_id=None) -> InvitationReport:
     if mailer is None:
         return InvitationReport(event_id=event.pk, reason="not_configured")
 
-    seated = set(
-        EventRegistration.objects.filter(event=event).values_list("normalized_email", flat=True)
-    )
-    standing = set()
-    for registration in series.series_registrations.select_related("user"):
-        email = (getattr(registration.user, "email", "") or "").strip().lower()
-        if email:
-            standing.add(email)
+    excluded_emails, excluded_accounts = occurrence_invitation_exclusions(event)
     invited = set(
         EventAudienceInvitation.objects.filter(event=event).values_list(
             "recipient_email", flat=True
@@ -219,11 +248,11 @@ def invite_linked_audiences(event_id, *, series_id=None) -> InvitationReport:
     for key, label, recipients in _linked_audiences(series, event):
         rows, invalid = _usable_recipients(recipients)
         report.invalid += invalid
-        for email, context in rows:
+        for email, context, user_id in rows:
             if email in considered:
                 continue
             considered.add(email)
-            if email in seated or email in standing:
+            if email in excluded_emails or user_id in excluded_accounts:
                 report.already_seated += 1
             elif email in invited:
                 report.already_invited += 1
