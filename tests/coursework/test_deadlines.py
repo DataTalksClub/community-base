@@ -13,6 +13,7 @@ from community_base.coursework.deadlines import (
     DeadlineStage,
     close_due_deadlines,
     effective_deadline,
+    review_deadline_after_assignment,
     run_deadline_action,
 )
 from community_base.coursework.models import HomeworkState, PeerReview, ProjectState
@@ -44,6 +45,14 @@ def scheduled_actions():
         (intent.payload["action"], intent.payload["target_id"])
         for intent in JobIntent.objects.filter(handler=ACTION_HANDLER)
     }
+
+
+def test_assignment_gets_a_usable_review_window_when_worker_catches_up(rollout):
+    now = rollout.replace(minute=12, second=0, microsecond=0)
+    reviewed_by = review_deadline_after_assignment(now - timedelta(days=1), now, review_days=3)
+    assert reviewed_by == now.replace(minute=0) + timedelta(days=3, hours=1)
+    future = now + timedelta(hours=1)
+    assert review_deadline_after_assignment(future, now) == future
 
 
 def test_homework_accepts_grace_and_skips_historical_and_self_paced(rollout):

@@ -42,3 +42,18 @@ def effective_deadline(deadline: datetime | None) -> datetime | None:
 
 def deadline_is_due(deadline: datetime | None, now: datetime) -> bool:
     return deadline_is_managed(deadline) and deadline.astimezone(UTC) + DEADLINE_GRACE <= now
+
+
+def ceil_to_next_hour(value: datetime) -> datetime:
+    if value.minute == 0 and value.second == 0 and value.microsecond == 0:
+        return value
+    return (value + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+
+
+def review_deadline_after_assignment(
+    published_deadline: datetime | None, now: datetime, *, review_days: int = 7
+) -> datetime:
+    """Keep a future published deadline or give newly assigned peers a usable review window."""
+    if published_deadline is not None and published_deadline > now:
+        return published_deadline
+    return ceil_to_next_hour(now.astimezone(UTC) + timedelta(days=review_days))

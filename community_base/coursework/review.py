@@ -21,10 +21,12 @@ from django.db import transaction
 from django.utils import timezone
 
 from community_base.coursework import notifications
+from community_base.coursework.deadline_policy import ceil_to_next_hour as ceil_to_next_hour
 from community_base.coursework.deadline_policy import (
     deadline_is_due,
     deadline_is_managed,
     effective_deadline,
+    review_deadline_after_assignment,
 )
 from community_base.coursework.hooks import hooks
 from community_base.coursework.models import (
@@ -81,18 +83,6 @@ class ReviewWindowClosedError(ValidationError):
     """The review's project (deadline mode) or batch (pooled mode) has already been scored."""
 
 
-def ceil_to_next_hour(value):
-    """Round a datetime up to the start of the next whole hour.
-
-    A value already exactly on the hour is returned unchanged
-    (15:00:00 -> 15:00:00); anything with sub-hour components is rounded up
-    (15:23:41 -> 16:00:00).
-    """
-    if value.minute == 0 and value.second == 0 and value.microsecond == 0:
-        return value
-    return (value + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
-
-
 def _assignment_precondition_failure(
     project,
     submissions_count: int,
@@ -132,13 +122,10 @@ def set_review_state_for_project(project, review_state: str) -> None:
 
 
 def _open_peer_review_window(project, *, preserve_review_deadline: bool = False) -> None:
-    now = timezone.now()
-    if (
-        not preserve_review_deadline
-        or not project.peer_review_due_date
-        or project.peer_review_due_date <= now
-    ):
-        project.peer_review_due_date = ceil_to_next_hour(now + PEER_REVIEW_WINDOW)
+    published_deadline = project.peer_review_due_date if preserve_review_deadline else None
+    project.peer_review_due_date = review_deadline_after_assignment(
+        published_deadline, timezone.now(), review_days=PEER_REVIEW_WINDOW.days
+    )
     project.state = ProjectState.PEER_REVIEWING.value
     project.save()
     set_review_state_for_project(project, SubmissionReviewState.IN_REVIEW.value)

@@ -23,6 +23,9 @@ from community_base.coursework.deadline_policy import (
 from community_base.coursework.deadline_policy import (
     get_deadline_start_at as get_deadline_start_at,
 )
+from community_base.coursework.deadline_policy import (
+    review_deadline_after_assignment as review_deadline_after_assignment,
+)
 from community_base.jobs import dispatch_after_commit, register_handler, schedule
 from community_base.kernel.conf import get
 from community_base.kernel.redaction import redact
