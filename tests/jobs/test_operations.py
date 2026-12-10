@@ -1,12 +1,16 @@
 import uuid
 from datetime import timedelta
+from threading import Barrier, get_ident
 from unittest.mock import Mock, patch
 
 import pytest
 from django.core.management import call_command
+from django.db import transaction
 from django.utils import timezone
 
+from community_base.jobs.dispatch import dispatch_after_commit
 from community_base.jobs.models import JobIntent
+from community_base.jobs.operations import run_due
 from community_base.jobs.registry import JobContext, JobPayload, register_handler, schedule
 from community_base.jobs.scheduling import (
     desired_local_schedules,
@@ -137,7 +141,36 @@ def test_due_runner_submits_each_identifier_to_selected_backend():
     second = make_intent()
     backend = Mock()
     with patch("community_base.jobs.operations.get_backend", return_value=backend):
-        from community_base.jobs.operations import run_due
-
         assert run_due() == (2, 2)
     assert {call.args[0] for call in backend.submit.call_args_list} == {first.id, second.id}
+
+
+@pytest.mark.django_db
+def test_parallel_handlers_defer_inline_and_run_on_independent_workers(
+    settings, django_capture_on_commit_callbacks
+):
+    handler = "tests.operations.complete"
+    settings.COMMUNITY_BASE = {
+        **settings.COMMUNITY_BASE,
+        "JOBS_BACKEND": "sync",
+        "JOBS_PARALLEL_HANDLERS": (handler,),
+    }
+    with django_capture_on_commit_callbacks(execute=True), transaction.atomic():
+        intents = [
+            dispatch_after_commit(handler, f"parallel:{target}", {"record_id": target})[0]
+            for target in (1, 2)
+        ]
+    assert JobIntent.objects.filter(status=JobIntent.Status.PENDING).count() == 2
+    gate = Barrier(2, timeout=5)
+    worker_threads = {}
+
+    def submit(intent_id):
+        worker_threads[intent_id] = get_ident()
+        gate.wait()
+
+    backend = Mock()
+    backend.submit.side_effect = submit
+    with patch("community_base.jobs.operations.get_backend", return_value=backend):
+        assert run_due() == (2, 2)
+    assert worker_threads.keys() == {intent.id for intent in intents}
+    assert len(set(worker_threads.values())) == 2

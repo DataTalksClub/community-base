@@ -14,6 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from community_base.coursework.answer_checks import is_answer_correct
+from community_base.coursework.deadline_policy import effective_deadline
 from community_base.coursework.leaderboard import update_leaderboard
 from community_base.coursework.models import Answer, Homework, HomeworkState, Submission
 from community_base.coursework.statistics import calculate_homework_statistics
@@ -82,7 +83,9 @@ class HomeworkScoringStatus(Enum):
 
 
 def _homework_scoring_error(homework: Homework, homework_id, force: bool) -> str | None:
-    if homework.due_date is not None and homework.due_date > timezone.now():
+    due = homework.due_date
+    deadline = due if homework.reveals_on_submit else effective_deadline(due)
+    if deadline is not None and deadline > timezone.now():
         return (
             f"The due date for homework {homework_id} is in the future. "
             "Update the due date to score."
@@ -139,7 +142,7 @@ def score_homework_submissions(
         started_at = time()
         logger.info("Scoring submissions for homework %s", homework_id)
 
-        homework = Homework.objects.get(pk=homework_id)
+        homework = Homework.objects.select_for_update().get(pk=homework_id)
 
         if error := _homework_scoring_error(homework, homework_id, force):
             logger.warning(

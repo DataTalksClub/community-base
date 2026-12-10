@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.53
+
+- Share automatic closure of dated homework, project submissions and peer reviews,
+  with a 12-hour grace period and durable follow-up jobs for results and certificates (#431).
+
 ## 0.5.52
 
 - Content sync keeps public repositories off the GitHub REST API when no GitHub

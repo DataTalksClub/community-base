@@ -18,6 +18,7 @@ from django.core.validators import URLValidator
 from django.db import transaction
 from django.utils import timezone
 
+from community_base.coursework.deadline_policy import deadline_is_due, deadline_is_managed
 from community_base.coursework.homework_reveal import (
     locked_after_submit,
     question_results,
@@ -25,7 +26,7 @@ from community_base.coursework.homework_reveal import (
 )
 from community_base.coursework.hooks import hooks as coursework_hooks
 from community_base.coursework.leaderboard import update_leaderboard
-from community_base.coursework.models import Answer, HomeworkState, Submission
+from community_base.coursework.models import Answer, Homework, HomeworkState, Submission
 from community_base.coursework.question_order import ordered_questions
 from community_base.coursework.scoring import update_score
 from community_base.curriculum.services import ensure_enrollment
@@ -35,7 +36,7 @@ REVEALED_HOMEWORK_REASON = "already_submitted"
 
 
 def _rejection_reason(homework, user) -> str | None:
-    if homework.state != HomeworkState.OPEN.value:
+    if not _homework_accepting_submissions(homework):
         return CLOSED_HOMEWORK_REASON
     existing = Submission.objects.filter(homework=homework, student=user).first()
     if locked_after_submit(homework, existing):
@@ -122,6 +123,10 @@ def _save_answers(homework, submission, answers):
 
 def _persist_submission(homework, user, enrollment, answers, extra_values):
     with transaction.atomic():
+        if not homework.reveals_on_submit and deadline_is_managed(homework.due_date):
+            homework = Homework.objects.select_for_update().get(pk=homework.pk)
+            if not _homework_accepting_submissions(homework):
+                return None
         submission = Submission.objects.filter(homework=homework, student=user).first()
         if submission is None:
             submission = Submission(homework=homework, student=user, enrollment=enrollment)
@@ -158,6 +163,11 @@ def submit_homework(
     if homework.stepper_enabled and stepper_fields is not None:
         extra_values = _stepper_values(homework, stepper_fields, public_answer)
     submission = _persist_submission(homework, user, enrollment, answers, extra_values)
+    if submission is None:
+        coursework_hooks.homework_submission_rejected(
+            homework=homework, enrollment=enrollment, reason=CLOSED_HOMEWORK_REASON
+        )
+        return None
     coursework_hooks.homework_submitted(submission=submission)
     return submission
 
@@ -173,7 +183,7 @@ def homework_form_context(homework, user, *, action: str = "") -> dict:
 
     questions = list(ordered_questions(homework))
     submission = _learner_submission(homework, user)
-    accepting = homework.state == HomeworkState.OPEN.value
+    accepting = _homework_accepting_submissions(homework)
     if locked_after_submit(homework, submission):
         accepting = False
     answers = _submission_answers(submission)
@@ -206,6 +216,12 @@ def _submission_answers(submission):
     if submission is None:
         return {}
     return {answer.question_id: answer for answer in submission.answers.all()}
+
+
+def _homework_accepting_submissions(homework) -> bool:
+    return homework.state == HomeworkState.OPEN.value and (
+        homework.reveals_on_submit or not deadline_is_due(homework.due_date, timezone.now())
+    )
 
 
 def _deadline_passed(homework) -> bool:

@@ -104,6 +104,10 @@ class ProjectResultsNotificationStatus:
     recipients: tuple[RecipientDeliveryRow, ...]
 
     @property
+    def uses_bulk_delivery(self) -> bool:
+        return self.eligible_count > 0 and not self.recipients
+
+    @property
     def has_retryable_failures(self) -> bool:
         return self.dead_count > 0
 
@@ -301,6 +305,8 @@ def _build_status(notification: ProjectResultsNotification) -> ProjectResultsNot
         )
 
     actor_label = notification.triggered_by_label
+    if not rows:
+        suppressed_count = notification.suppressed_count
 
     return ProjectResultsNotificationStatus(
         notification_id=notification.pk,
@@ -550,3 +556,59 @@ def retry_failed_project_results_notifications(
             retried_count=retried_count,
             status=_build_status(notification),
         )
+
+
+def send_bulk_project_results_notifications(project, *, submit, actor=None):
+    """Submit one exact-attempt batch and save its verified queue receipt.
+
+    ``submit(reference=..., recipients=...)`` must preserve the stable Relay
+    identity on retries and return acknowledged (enqueued, suppressed)
+    counts. Relay owns subsequent delivery and suppression readback. The
+    shared notification row also recognizes results sent by the legacy tool.
+    """
+    allowed, code, reason = _project_state_gate(project)
+    if not allowed:
+        raise ProjectResultsNotificationError(code, reason)
+    scope = _project_scope(project)
+    scope_hash = scope[-1]
+    existing = ProjectResultsNotification.objects.filter(scope_hash=scope_hash).first()
+    if existing is not None:
+        return ProjectResultsSendResult(False, True, existing, _build_status(existing))
+    audience = _eligible_audience(project)
+    if not audience.recipients:
+        raise ProjectResultsNotificationError(
+            "no_eligible_recipients",
+            "No eligible submitters with an email address were found for this attempt.",
+        )
+    return _submit_and_record_bulk(project, scope, audience, submit, actor)
+
+
+def _submit_and_record_bulk(project, scope, audience, submit, actor):
+    course_slug, _, cohort_slug, project_slug, _, scope_hash = scope
+    # Concurrent submits use the same Relay identity without locking across IO.
+    enqueued, suppressed = submit(
+        reference=f"project-results-{scope_hash}",
+        recipients=audience.recipients,
+    )
+    if min(enqueued, suppressed) < 0 or enqueued + suppressed != audience.eligible_count:
+        raise ProjectResultsNotificationError(
+            "invalid_receipt",
+            "Relay results counts do not match the recipient set.",
+        )
+    notification, created = ProjectResultsNotification.objects.get_or_create(
+        scope_hash=scope_hash,
+        defaults={
+            "course_slug": course_slug,
+            "cohort_slug": cohort_slug,
+            "project_slug": project_slug,
+            "project_title": project.title,
+            "related_object_type": project._meta.label_lower,
+            "related_object_id": str(project.pk),
+            "triggered_by_ref": str(getattr(actor, "pk", "")),
+            "triggered_by_label": masked_email(getattr(actor, "email", "") or ""),
+            "eligible_count": audience.eligible_count,
+            "enqueued_count": enqueued,
+            "suppressed_count": suppressed,
+        },
+    )
+    return ProjectResultsSendResult(created, not created, notification, _build_status(notification))

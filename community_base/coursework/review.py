@@ -21,11 +21,17 @@ from django.db import transaction
 from django.utils import timezone
 
 from community_base.coursework import notifications
+from community_base.coursework.deadline_policy import (
+    deadline_is_due,
+    deadline_is_managed,
+    effective_deadline,
+)
 from community_base.coursework.hooks import hooks
 from community_base.coursework.models import (
     CriteriaResponse,
     PeerReview,
     PeerReviewState,
+    Project,
     ProjectEvaluationScore,
     ProjectState,
     ProjectSubmission,
@@ -98,7 +104,8 @@ def _assignment_precondition_failure(
     if project.state != ProjectState.COLLECTING_SUBMISSIONS.value:
         return (ProjectActionStatus.FAIL, PROJECT_NOT_COLLECTING_SUBMISSIONS_MESSAGE)
 
-    if project.submission_due_date is not None and project.submission_due_date > timezone.now():
+    deadline = effective_deadline(project.submission_due_date)
+    if deadline is not None and deadline > timezone.now():
         return (ProjectActionStatus.FAIL, FUTURE_SUBMISSION_DUE_DATE_MESSAGE)
 
     if submissions_count <= num_evaluations:
@@ -124,9 +131,14 @@ def set_review_state_for_project(project, review_state: str) -> None:
     )
 
 
-def _open_peer_review_window(project) -> None:
-    # Closing submissions deterministically starts a fresh seven-day review window.
-    project.peer_review_due_date = ceil_to_next_hour(timezone.now() + PEER_REVIEW_WINDOW)
+def _open_peer_review_window(project, *, preserve_review_deadline: bool = False) -> None:
+    now = timezone.now()
+    if (
+        not preserve_review_deadline
+        or not project.peer_review_due_date
+        or project.peer_review_due_date <= now
+    ):
+        project.peer_review_due_date = ceil_to_next_hour(now + PEER_REVIEW_WINDOW)
     project.state = ProjectState.PEER_REVIEWING.value
     project.save()
     set_review_state_for_project(project, SubmissionReviewState.IN_REVIEW.value)
@@ -171,9 +183,12 @@ def select_random_assignment(
     return assignments
 
 
-def assign_peer_reviews_for_project(project) -> tuple[ProjectActionStatus, str]:
+def assign_peer_reviews_for_project(
+    project, *, preserve_review_deadline: bool = False, send_notifications: bool = True
+) -> tuple[ProjectActionStatus, str]:
     """Assign the required review graph and move the project into PEER_REVIEWING."""
     with transaction.atomic():
+        project.refresh_from_db(from_queryset=Project.objects.select_for_update())
         submissions = list(
             ProjectSubmission.objects.filter(
                 project=project, volunteer_review_only=False
@@ -187,10 +202,11 @@ def assign_peer_reviews_for_project(project) -> tuple[ProjectActionStatus, str]:
 
         assignments = select_random_assignment(submissions, num_evaluations, seed=ASSIGNMENT_SEED)
         PeerReview.objects.bulk_create(assignments)
-        _open_peer_review_window(project)
+        _open_peer_review_window(project, preserve_review_deadline=preserve_review_deadline)
 
     hooks.peer_reviews_assigned(project=project, review_count=len(assignments))
-    notifications.send_review_assigned_notifications(assignments)
+    if send_notifications:
+        notifications.send_review_assigned_notifications(assignments)
     return (
         ProjectActionStatus.OK,
         f"Peer reviews assigned for project {project.id} and state updated to 'PEER_REVIEWING'.",
@@ -293,9 +309,7 @@ def save_project_criteria_responses(review, review_criteria, answers_by_criteria
 def review_accepts_submission(review: PeerReview, project) -> bool:
     """Whether ``review`` can still be filled in from the learner-facing eval form.
 
-    Deadline mode: identical to today's expression (``project.state == PEER_REVIEWING``),
-    provably unchanged regardless of ``review.optional`` -- exactly what every existing caller
-    already computed inline before this issue.
+    Dated reviews close at the configured grace cutoff even if a scheduled run is delayed.
 
     Pooled mode: a volunteer/optional review (``review.batch_id is None``, added any time through
     ``add_volunteer_peer_review`` regardless of mode or state, same as deadline mode today) stays
@@ -305,7 +319,9 @@ def review_accepts_submission(review: PeerReview, project) -> bool:
     """
     if project.uses_pooled_review:
         return review.batch_id is None or review.batch.scored_at is None
-    return project.state == ProjectState.PEER_REVIEWING.value
+    return project.state == ProjectState.PEER_REVIEWING.value and not deadline_is_due(
+        project.peer_review_due_date, timezone.now()
+    )
 
 
 def _reject_if_review_window_closed(review: PeerReview) -> None:
@@ -345,6 +361,10 @@ def submit_peer_review(
     validate_project_criteria_answers(review_criteria, answers_by_criteria_id)
 
     with transaction.atomic():
+        if not project.uses_pooled_review and deadline_is_managed(project.peer_review_due_date):
+            project = Project.objects.select_for_update().get(pk=project.pk)
+            if not review_accepts_submission(review, project):
+                raise ReviewWindowClosedError("The peer review window is closed.")
         save_project_criteria_responses(review, review_criteria, answers_by_criteria_id)
         if project.learning_in_public_cap_review > 0 and learning_in_public_links is not None:
             review.learning_in_public_links = clean_learning_in_public_links(
@@ -615,7 +635,8 @@ def _validate_project_scoreable(project) -> str | None:
         )
     if project.state != ProjectState.PEER_REVIEWING.value:
         return "Project is not in 'PEER_REVIEWING' state"
-    if project.peer_review_due_date is not None and project.peer_review_due_date > timezone.now():
+    deadline = effective_deadline(project.peer_review_due_date)
+    if deadline is not None and deadline > timezone.now():
         return (
             "The peer review due date is in the future. Update the due date to score the project."
         )
@@ -686,6 +707,7 @@ def _complete_scored_project(project, calculation: ProjectScoringResult) -> None
 def score_project(project) -> tuple[ProjectActionStatus, str]:
     """Score every submission reachable from the project's reviews and close the project."""
     with transaction.atomic():
+        project.refresh_from_db(from_queryset=Project.objects.select_for_update())
         peer_reviews, error = _project_scoreable_peer_reviews(project)
         if error is not None:
             hooks.project_scoring_failed(project=project, reason=error)

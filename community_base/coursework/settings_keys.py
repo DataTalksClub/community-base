@@ -5,7 +5,8 @@ declare_if_absent(
     group="coursework",
     label="Coursework automation enabled",
     description=(
-        "Allow pooled batch formation and scoring, review expiry, and coursework reminders."
+        "Allow pooled batch formation and scoring, review expiry, coursework reminders, and "
+        "opted-in dated deadline transitions."
     ),
     value_type="bool",
     default=True,

@@ -24,6 +24,8 @@ EXPECTED_HANDLERS = (
     "coursework.send_homework_deadline_reminders",
     "coursework.send_project_submission_deadline_reminders",
     "coursework.send_peer_review_deadline_reminders",
+    "coursework.close_due_deadlines",
+    "coursework.deadline_action",
 )
 EXPECTED_OPERATIONS = (
     "try_form_batch",

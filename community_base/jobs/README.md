@@ -106,6 +106,7 @@ All keys live inside Django's `COMMUNITY_BASE` dictionary.
 | Key | Purpose | Default |
 |---|---|---|
 | `JOBS_BACKEND` | `sync`, `django_q`, or `relay` | `"sync"` |
+| `JOBS_PARALLEL_HANDLERS` | Sync-backend handler names deferred to the due-job worker and run concurrently with up to four workers | `()` |
 | `SITE_URL` | Public absolute site origin used for Relay callbacks and ingress self-test | `""` |
 | `RELAY_BASE_URL` | Relay API origin | `""` |
 | `RELAY_API_KEY` | Relay bearer credential | `""` |

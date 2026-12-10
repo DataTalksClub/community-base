@@ -55,7 +55,9 @@ def _review_due_at(review: PeerReview):
     return review.submission_under_evaluation.project.peer_review_due_date
 
 
-def send_review_assigned_notifications(reviews: list[PeerReview]) -> int:
+def send_review_assigned_notifications(
+    reviews: list[PeerReview], *, raise_on_error: bool = False
+) -> int:
     """One email per reviewer per assignment event, not one per review row.
 
     Duck-typed so a site that assigns reviews with its own models can call it too: a review needs
@@ -101,6 +103,8 @@ def send_review_assigned_notifications(reviews: list[PeerReview]) -> int:
                 )
             sent += 1
         except Exception:
+            if raise_on_error:
+                raise
             logger.exception(
                 "Failed to send %s email for reviewer submission %s",
                 REVIEW_ASSIGNED_PURPOSE,

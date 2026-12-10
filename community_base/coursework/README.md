@@ -255,7 +255,8 @@ view or endpoint.
 ## Automation guard
 
 `COURSEWORK_AUTOMATION_ENABLED` is the package-wide runtime switch for automatic pooled-batch
-formation and scoring, pooled-review expiry, and coursework deadline reminders. It is a normal,
+formation and scoring, pooled-review expiry, coursework deadline reminders, and opted-in
+deadline transitions. It is a normal,
 non-secret `coursework` setting in the package configuration registry, so staff operators can see
 and change it through the existing Studio configuration surface. It creates no learner UI.
 
@@ -271,20 +272,64 @@ version `"1"` contract reports the effective boolean plus the ordered registered
 direct-operation inventories. Consumers should use that contract instead of parsing the setting
 or duplicating the inventories.
 
-When disabled, the five registered handlers remain registered and the two pooled 15-minute
-schedules remain present. Job dispatch and completion bookkeeping may still run, while the
-guarded calls return successful empty results before coursework queries, writes, hooks, or mail:
+When disabled, handlers and schedules remain registered. Job dispatch and completion bookkeeping
+may still run. The sweep and reminder calls return empty results before coursework queries,
+writes, hooks, or mail, and pending deadline follow-ups fail for durable retry:
 
 - `try_form_batch` returns `None`, `form_pooled_batches` returns `[]`, and `try_score_batch`
   returns `False`.
 - `coursework.form_pooled_batches` returns `{"formed_batches": 0}`.
 - `coursework.expire_pooled_reviews` returns `{"expired": 0, "scored_batches": 0}`.
 - Each of the three coursework reminder handlers returns `{"reminders": 0}`.
+- `coursework.close_due_deadlines` leaves dated coursework open for operator handling.
+- `coursework.deadline_action` defers mail and certificate work through the normal job retry path.
 
 Learner submission and review writes still complete, including their intentional submission and
 review-received effects. Explicit `calculate_project_scoring`, `persist_scored_submissions`, and
 deadline-mode `score_project` calls also remain available. The switch controls automatic actors;
 it does not change registration, learner forms, models, migrations, or the mail transport.
+
+## Automatic closing of dated coursework
+
+Set `COMMUNITY_BASE["COURSEWORK_DEADLINE_START_AT"]` to an aware ISO-8601 datetime, an aware
+datetime, or a zero-argument callable returning either value. Only published deadlines at or
+after that time are managed. Leave it unset to keep the scheduler idle. Set the value to the
+start of the desired rollout window so historical deadlines remain outside it. Self-paced work
+keeps its existing pooled-review policy.
+
+Managed deadlines accept work until 12 elapsed hours after the published deadline. The
+`coursework.close_due_deadlines` schedule runs every five minutes and uses the existing scoring
+and assignment services. Homework scoring closes submissions and makes results available.
+Project submission closure creates peer-review assignments, retaining a future review deadline.
+Peer-review closure finalizes grading. Empty project attempts close without creating reviews.
+An attempt with insufficient participants for the configured review count needs operator action.
+The sweep records its failure and continues processing other due items.
+
+The state change and follow-up job intents commit together. Peer assignment notices run
+after assignments exist. After peer review closes, results notices and certificate generation
+run as independent jobs. Certificate notices depend on successful generation. Each action is
+deduplicated per homework or attempt. The sending and rendering services must also use stable
+idempotency keys, since a worker may retry after an external side effect succeeds.
+
+The default adapter uses the shared `Homework` and `Project` models. To use your own models
+or notification policies, set `COMMUNITY_BASE["COURSEWORK_DEADLINE_BACKEND"]` to a dotted module
+or class path implementing the following methods. Enums and deadline helpers are in
+`community_base.coursework.deadlines`.
+
+- `candidates(stage, earliest, cutoff)` returns target IDs whose stored deadline is within
+  the inclusive interval and still in the starting state.
+- `transition(stage, target_id, now)` rechecks the current state and due date under a row lock.
+  Return true for a completed state change. Keep external work in follow-up jobs.
+- `run_action(action, target_id)` runs the applicable idempotent email or certificate service.
+  Raise when an action needs retry. A certificate action can return `False` to omit the successor
+  notice. Configure a course's approved certificate template and its eligibility policy before
+  enabling automatic issuance. The default adapter provides project result and assignment
+  notices. Homework results mail and certificate work use site policy.
+
+Register the schedule through the site's shared scheduler integration. The
+`close_due_coursework` Django command uses the same sweep. For sync worker deployments, set
+`COMMUNITY_BASE["JOBS_PARALLEL_HANDLERS"] = ("coursework.deadline_action",)` and run the due-job
+worker to process the independent follow-ups in parallel.
 
 ## Notifications
 

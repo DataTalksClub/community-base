@@ -15,6 +15,7 @@ from django.core.validators import URLValidator
 from django.db import transaction
 from django.utils import timezone
 
+from community_base.coursework.deadline_policy import deadline_is_due, deadline_is_managed
 from community_base.coursework.models import (
     ProjectState,
     ProjectSubmission,
@@ -92,6 +93,8 @@ def project_accepts_submissions(project, now=None) -> bool:
     if project.state != ProjectState.COLLECTING_SUBMISSIONS.value:
         return False
     due = project.submission_due_date
+    if deadline_is_managed(due) and not project.uses_pooled_review:
+        return not deadline_is_due(due, now or timezone.now())
     return due is None or (now or timezone.now()) <= due
 
 
@@ -133,6 +136,10 @@ def submit_project(
     transaction. A host form uses it to write the fields it adds itself (C5.2n), so their model
     validation and the save stay one step.
     """
+    if not project.uses_pooled_review and deadline_is_managed(project.submission_due_date):
+        project = type(project).objects.select_for_update().get(pk=project.pk)
+        if not project_accepts_submissions(project):
+            raise ValidationError("The project submission window is closed.")
     submission = learner_submission_for(project, enrollment.user)
     created = submission is None
     if created:
@@ -180,7 +187,12 @@ def submit_project(
     return submission, created
 
 
+@transaction.atomic
 def delete_project_submission(project, user) -> bool:
+    if not project.uses_pooled_review and deadline_is_managed(project.submission_due_date):
+        project = type(project).objects.select_for_update().get(pk=project.pk)
+        if not project_accepts_submissions(project):
+            return False
     submission = learner_submission_for(project, user)
     if submission is None:
         return False

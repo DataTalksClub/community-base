@@ -10,7 +10,7 @@ from datetime import datetime
 from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.utils import timezone
 
-from community_base.jobs.backends import get_backend
+from community_base.jobs.backends import get_backend, is_parallel_handler
 from community_base.jobs.models import JobIntent
 from community_base.jobs.registry import get_handler, validate_payload
 from community_base.kernel.context import current_context
@@ -67,7 +67,7 @@ def dispatch_after_commit(
         if immutable != supplied:
             raise DispatchConflict("deduplication key conflicts with an existing durable job")
         return intent, False
-    if due_at <= timezone.now():
+    if due_at <= timezone.now() and not is_parallel_handler(handler):
         transaction.on_commit(
             lambda: _best_effort_submit(intent.id),
             using=using,
