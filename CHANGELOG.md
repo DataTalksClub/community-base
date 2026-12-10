@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.48
 
 - A service announcement stays Queued until Relay reports a send (intake `9a29c3d8`).
   In v0.5.46 a recipient counted as sent as soon as Relay held the message, so a
