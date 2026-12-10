@@ -80,10 +80,9 @@ or detach events, and publish draft occurrences from Studio (`events_studio_seri
 per member and series: every session still to come seats them, and so does each session that joins
 the series later (`publish_event` and `attach_event_to_series` both run
 `services.series_occurrence_joined`; a site that puts a published session into a series its own way
-calls it too). A seat a member already holds, in any state, is never touched by a fan-out: a
-cancelled or skipped session stays that way, and only the member's own `register_for_event` takes
-it back. A repeated `register_for_series` is therefore safe: one standing row, no second seat, no
-second mail.
+calls it too). Replayed registration preserves individual cancellations and skips. Explicitly
+rejoining after ending a standing registration restores eligible seats cancelled by ending the
+series registration. A direct seat or a session the member cancelled on its own stays as it was.
 
 `cancel_series_registration` ends it. The standing row and its per-session skips go, the sessions
 still to come lose the seats the standing registration created
@@ -91,10 +90,15 @@ still to come lose the seats the standing registration created
 `unregister_from_event` on one session of a series the member is registered for records a
 `SeriesOccurrenceOptOut` instead, so the rest of the series is kept.
 
-Signals, all sent after the commit: `series_registered` (`series`, `user`, `summary`,
+Signals sent after the commit: `series_registered` (`standing`, `series`, `user`, `summary`,
 `registrations` created), `series_occurrence_enrolled` (`series`, `event`, `user`, `registration`)
 and `series_registration_cancelled` (`series`, `user`, `cancelled`). `event_registered` is sent for
 every seat a fan-out creates, as it is for a direct registration.
+
+The occurrence job takes the series lock, then checks the event again. This picks up a
+standing signup that overlapped publication or attachment. Inside that transaction,
+`series_occurrence_reconciled` (`event`, `series`) lets a site stage one idempotent mail batch
+for the occurrence's seats. Any external submission belongs in a separate durable job.
 
 ### Derived audiences
 
@@ -128,7 +132,7 @@ You can provide these optional callables:
   confirmed seat and never re-activates one.
 - `EVENT_SEAT_RELEASER(registration)` ends one seat the standing registration created and returns
   whether it changed. The default cancels an active seat.
-- `EVENT_SERIES_AUDIENCE_PROVIDER(series)` returns the series' derived audiences
+- `EVENT_SERIES_AUDIENCE_PROVIDER(series, event)` returns the relevant derived audiences
   (`SeriesAudience(key, recipients, label)` of `AudienceRecipient(email, context)`).
 - `EVENT_AUDIENCE_INVITATION_MAILER(event, invitations)` records the site's mail for the
   invitations it is given and settles each with `record_invitation_outcome`, inside the job's
@@ -148,6 +152,7 @@ The app registers these durable handlers:
 
 - `events.plan_reminders` and `events.send_reminder`
 - `events.expire_registration_verifications`
+- `events.invite_audiences` and `events.reconcile_series_occurrence`
 - `events.sync_zoom`
 - `events.process_recording`
 - `events.invite_audiences`

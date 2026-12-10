@@ -31,6 +31,7 @@ SERIES_SEAT_SOURCE = "series-registration"
 SERIES_ENROLLMENT_REGISTRATION = "registration"
 SERIES_ENROLLMENT_OCCURRENCE = "occurrence"
 _ENROLLMENTS = (SERIES_ENROLLMENT_REGISTRATION, SERIES_ENROLLMENT_OCCURRENCE)
+_SERIES_CANCELLED = "cancelled_by_series"
 
 
 @dataclass(frozen=True)
@@ -75,13 +76,7 @@ def _emit_after_commit(signal, registration):
 
 def _member_email(user):
     """The member's address as a seat stores it, or ``""`` when there is none."""
-    # Imported here so installing the events app does not require the
-    # accounts app; registration is what normalizes an account email.
-    from community_base.accounts.services.email_resolution import normalize_email
-
-    if not (getattr(user, "email", "") or "").strip():
-        return ""
-    return normalize_email(user.email)
+    return str(getattr(user, "email", "") or "").strip().lower()
 
 
 def is_series_seat(registration):
@@ -89,16 +84,22 @@ def is_series_seat(registration):
     return (registration.acquisition_metadata or {}).get("source") == SERIES_SEAT_SOURCE
 
 
+def clear_series_seat_source(registration):
+    """Convert a reactivated seat to a direct seat before saving it."""
+    metadata = registration.acquisition_metadata or {}
+    if is_series_seat(registration):
+        metadata.pop("source")
+        metadata.pop("series_enrollment", None)
+        metadata.pop("series_id", None)
+    metadata.pop(_SERIES_CANCELLED, None)
+
+
 @transaction.atomic
 def register_for_event(event, user):
     _require_member(user)
     event = Event.objects.select_for_update(of=("self",)).get(pk=event.pk)
     _require_available(event, user)
-    # Imported here so installing the events app does not require the
-    # accounts app; registration is what normalizes an account email.
-    from community_base.accounts.services.email_resolution import normalize_email
-
-    email = normalize_email(user.email)
+    email = _member_email(user)
     registration = (
         EventRegistration.objects.select_for_update(of=("self",))
         .filter(event=event, normalized_email=email)
@@ -127,6 +128,7 @@ def register_for_event(event, user):
             registration.verified_at = now
             registration.cancelled_at = None
             registration.attended_at = None
+            clear_series_seat_source(registration)
             registration.save(
                 update_fields=(
                     "version",
@@ -136,6 +138,7 @@ def register_for_event(event, user):
                     "verified_at",
                     "cancelled_at",
                     "attended_at",
+                    "acquisition_metadata",
                     "updated_at",
                 )
             )
@@ -228,7 +231,11 @@ def seat_member(event, user, *, enrollment=SERIES_ENROLLMENT_REGISTRATION):
     if not email:
         return None, False
     locked = Event.objects.select_for_update(of=("self",)).get(pk=event.pk)
-    if not locked.is_upcoming or not can_access(user, locked):
+    if (
+        locked.event_series_id != event.event_series_id
+        or not locked.is_upcoming
+        or not can_access(user, locked)
+    ):
         return None, False
     existing = (
         EventRegistration.objects.select_for_update(of=("self",))
@@ -249,7 +256,11 @@ def seat_member(event, user, *, enrollment=SERIES_ENROLLMENT_REGISTRATION):
         )[:200],
         "status": EventRegistration.Status.CONFIRMED,
         "verified_at": now,
-        "acquisition_metadata": {"source": SERIES_SEAT_SOURCE, "series_enrollment": enrollment},
+        "acquisition_metadata": {
+            "source": SERIES_SEAT_SOURCE,
+            "series_enrollment": enrollment,
+            "series_id": locked.event_series_id,
+        },
     }
     try:
         with transaction.atomic():
@@ -279,8 +290,59 @@ def release_seat(registration):
     return True
 
 
+def _restore_cancelled_seat(event, user, *, explicit_occurrence=False):
+    """Restore an eligible, locked session's seat after an explicit request."""
+    cancelled = EventRegistration.objects.select_for_update(of=("self",)).filter(
+        event=event,
+        user=user,
+    )
+    if explicit_occurrence:
+        cancelled = cancelled.filter(
+            status__in=(
+                EventRegistration.Status.CANCELLED,
+                EventRegistration.Status.EXPIRED,
+                EventRegistration.Status.PENDING_VERIFICATION,
+            )
+        )
+    else:
+        cancelled = cancelled.filter(
+            status=EventRegistration.Status.CANCELLED,
+            acquisition_metadata__source=SERIES_SEAT_SOURCE,
+            acquisition_metadata__cancelled_by_series=event.event_series_id,
+        )
+    registration = cancelled.first()
+    if registration is None:
+        return None
+    registration.acquisition_metadata.pop(_SERIES_CANCELLED, None)
+    registration.status = EventRegistration.Status.CONFIRMED
+    registration.version += 1
+    registration.cancelled_at = None
+    registration.verified_at = timezone.now()
+    registration.verification_expires_at = None
+    registration.save(
+        update_fields=(
+            "acquisition_metadata",
+            "status",
+            "version",
+            "cancelled_at",
+            "verified_at",
+            "verification_expires_at",
+            "updated_at",
+        )
+    )
+    return registration
+
+
 @transaction.atomic
 def enroll_user_in_series(user, series, *, enrollment=SERIES_ENROLLMENT_REGISTRATION):
+    """Return the enrollment summary for the member's eligible series sessions."""
+    summary, _registrations = _enroll_user_in_series(user, series, enrollment=enrollment)
+    return summary
+
+
+def _enroll_user_in_series(
+    user, series, *, enrollment, restore_series=False, explicit_event_id=None
+):
     """Seat ``user`` at every session of ``series`` a fan-out may seat them at.
 
     A session they already hold a seat for, skipped, or may not enter is left
@@ -301,16 +363,26 @@ def enroll_user_in_series(user, series, *, enrollment=SERIES_ENROLLMENT_REGISTRA
     for event in occurrences:
         if event.pk in opted_out:
             counts["opted_out"] += 1
-        elif not may_auto_enroll(user, event):
+            continue
+        event = Event.objects.select_for_update(of=("self",)).filter(pk=event.pk).first()
+        if event is None or event.event_series_id != series.pk or not may_auto_enroll(user, event):
             counts["no_access"] += 1
-        else:
+            continue
+        explicit_occurrence = event.pk == explicit_event_id
+        registration = (
+            _restore_cancelled_seat(event, user, explicit_occurrence=explicit_occurrence)
+            if restore_series or explicit_occurrence
+            else None
+        )
+        changed = registration is not None
+        if registration is None:
             registration, changed = seater(event, user, enrollment=enrollment)
-            if registration is None:
-                counts["no_access"] += 1
-                continue
-            counts["registered" if changed else "already_registered"] += 1
-            if changed:
-                created.append(registration)
+        if registration is None:
+            counts["no_access"] += 1
+            continue
+        counts["registered" if changed else "already_registered"] += 1
+        if changed:
+            created.append(registration)
     summary = SeriesEnrollmentSummary(**counts, total_occurrences=len(occurrences))
 
     def announce():
@@ -347,17 +419,18 @@ def register_for_series(series, user):
     they never held a seat for is added.
     """
     _require_member(user)
-    series = EventSeries.objects.select_for_update(of=("self",)).get(pk=series.pk)
+    series = EventSeries.objects.select_for_update(no_key=True).get(pk=series.pk)
     standing, created = SeriesRegistration.objects.get_or_create(series=series, user=user)
     if created:
         SeriesOccurrenceOptOut.objects.filter(series=series, user=user).delete()
-    summary, registrations = enroll_user_in_series(
-        user, series, enrollment=SERIES_ENROLLMENT_REGISTRATION
+    summary, registrations = _enroll_user_in_series(
+        user, series, enrollment=SERIES_ENROLLMENT_REGISTRATION, restore_series=created
     )
     if created:
         transaction.on_commit(
             lambda: series_registered.send(
                 sender=SeriesRegistration,
+                standing=standing,
                 series=series,
                 user=user,
                 summary=summary,
@@ -377,7 +450,7 @@ def cancel_series_registration(series, user):
     beside the series, is not this registration's to cancel and stays.
     """
     _require_member(user)
-    series = EventSeries.objects.select_for_update(of=("self",)).get(pk=series.pk)
+    series = EventSeries.objects.select_for_update(no_key=True).get(pk=series.pk)
     standing = SeriesRegistration.objects.filter(series=series, user=user).first()
     if standing is None:
         return SeriesCancellationSummary(registered=False, cancelled=0)
@@ -392,9 +465,16 @@ def cancel_series_registration(series, user):
     releaser = _seat_releaser()
     cancelled = []
     for seat in seats:
-        if not is_series_seat(seat) or not seat.event.is_upcoming:
+        if (
+            not is_series_seat(seat)
+            or seat.acquisition_metadata.get("series_id", series.pk) != series.pk
+            or not seat.event.is_upcoming
+        ):
             continue
         if releaser(seat):
+            if seat.pk is not None and seat.status == EventRegistration.Status.CANCELLED:
+                seat.acquisition_metadata[_SERIES_CANCELLED] = series.pk
+                seat.save(update_fields=("acquisition_metadata",))
             cancelled.append(seat)
     SeriesOccurrenceOptOut.objects.filter(series=series, user=user).delete()
     standing.delete()
@@ -442,10 +522,13 @@ def register_occurrence_with_series(user, event):
     series = event.event_series
     if series is None:
         return None
-    series = EventSeries.objects.select_for_update(of=("self",)).get(pk=series.pk)
+    series = EventSeries.objects.select_for_update(no_key=True).get(pk=series.pk)
     SeriesOccurrenceOptOut.objects.filter(event=event, user=user).delete()
     SeriesRegistration.objects.get_or_create(series=series, user=user)
-    return enroll_user_in_series(user, series)[0]
+    summary, _registrations = _enroll_user_in_series(
+        user, series, enrollment=SERIES_ENROLLMENT_REGISTRATION, explicit_event_id=event.pk
+    )
+    return summary
 
 
 def series_registration_summary(user, series):

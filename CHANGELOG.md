@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.49
 
 - A series registration stands for every session (intake `5e92fca7`, follow-up).
   `register_for_series` is safe to repeat: an existing standing registration is
@@ -10,8 +10,7 @@
   the member's per-session opt-outs and re-confirmed the seats they cancelled.
 - A fan-out never takes back a seat. `enroll_user_in_series` and
   `enroll_series_registrants_in_event` leave a seat the member already holds, in
-  any state, exactly as it is and count it as already registered; only the
-  member's own `register_for_event` re-activates a cancelled seat. A fan-out
+  any state, exactly as it is and count it as already registered. A fan-out
   created seat carries `acquisition_metadata["source"] = "series-registration"`
   and `acquisition_metadata["series_enrollment"]` of `registration` (the member
   registered for the series) or `occurrence` (a session added later seated
@@ -20,6 +19,11 @@
   standing row and its per-session skips go, the sessions still to come lose the
   seats the standing registration created, and a seat taken directly stays. It
   returns `SeriesCancellationSummary(registered, cancelled)`.
+- Explicit rejoin restores eligible future seats cancelled by the prior series
+  cancellation and preserves individual session cancellations.
+- A durable reconciliation pass serializes with standing signup after publication
+  or attachment. The `series_occurrence_reconciled` signal lets sites stage a single
+  occurrence batch after that pass, before derived audience invitations.
 - New signals, each sent after the commit: `series_registered` (`series`,
   `user`, `summary`, `registrations`), `series_occurrence_enrolled` (`series`,
   `event`, `user`, `registration`) and `series_registration_cancelled`
@@ -45,7 +49,7 @@
   durable job, `events.invite_audiences`, per session and series, queued by
   `services.series_occurrence_joined` (run by `publish_event` and
   `attach_event_to_series`). The package sends nothing: a site supplies the
-  audience through `EVENT_SERIES_AUDIENCE_PROVIDER(series)` and the mail through
+  audience through `EVENT_SERIES_AUDIENCE_PROVIDER(series, event)` and the mail through
   `EVENT_AUDIENCE_INVITATION_MAILER(event, invitations)`, which settles each
   invitation with `record_invitation_outcome` inside the job's transaction.
   A session that is over, one linked in bulk by `reconcile_events_into_series`,

@@ -9,11 +9,9 @@ from community_base.events.guest_invitations import invite_guest
 from community_base.events.models import Event, EventRegistration, EventSeries, Host
 from community_base.events.registration import record_attendance
 from community_base.events.services import (
-    allocate_public_id,
     attach_event_to_series,
-    cancel_event,
     detach_event_from_series,
-    publish_event,
+    finalize_event_edit,
     publish_series_drafts,
 )
 from community_base.events.studio_forms import (
@@ -39,17 +37,15 @@ def _audit(request, event, target, **metadata):
 
 def _save_form(request, form_class, *, instance=None):
     previous_status = instance.status if isinstance(instance, Event) else None
+    previous_series_id = instance.event_series_id if isinstance(instance, Event) else None
     form = form_class(request.POST or None, instance=instance)
     if request.method == "POST" and form.is_valid():
         with transaction.atomic():
             item = form.save()
             if isinstance(item, Event):
-                if item.status == "upcoming" and previous_status != "upcoming":
-                    item = publish_event(item)
-                elif item.status == "cancelled" and previous_status != "cancelled":
-                    item = cancel_event(item)
-                elif item.status == "upcoming" and item.public_id is None:
-                    item.public_id = allocate_public_id(item)
+                item = finalize_event_edit(
+                    item, previous_status=previous_status, previous_series_id=previous_series_id
+                )
         return item
     return form
 

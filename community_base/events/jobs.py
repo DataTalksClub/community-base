@@ -22,8 +22,12 @@ from community_base.events.models import (
     EventIntegrationAttempt,
     EventRegistration,
     EventReminder,
+    EventSeries,
 )
-from community_base.events.registration import expire_pending_registrations
+from community_base.events.registration import (
+    enroll_series_registrants_in_event,
+    expire_pending_registrations,
+)
 from community_base.events.reminders import (
     REASON_PATTERN,
     claim_due_reminders,
@@ -31,6 +35,7 @@ from community_base.events.reminders import (
     fail_reminder,
     plan_event_reminders,
 )
+from community_base.events.signals import series_occurrence_reconciled
 from community_base.jobs.dispatch import dispatch_after_commit
 from community_base.jobs.registry import JobContext, JobPayload, register_handler, schedule
 from community_base.jobs.runner import PermanentJobError, RetryableJobError
@@ -204,7 +209,35 @@ def send_reminder_handler(context: JobContext, payload: JobPayload):
         raise PermanentJobError(reason) from error
 
 
+def _reconcile_series_occurrence(event_id, series_id):
+    # Signup takes the series lock before it looks for eligible events. A job
+    # that arrives while signup is open waits for its standing row to commit.
+    series = EventSeries.objects.select_for_update(no_key=True).filter(pk=series_id).first()
+    if series is None:
+        return False
+    event = (
+        Event.objects.select_for_update(of=("self",))
+        .filter(pk=event_id, event_series=series)
+        .first()
+    )
+    if event is None or not event.is_upcoming:
+        return False
+    enroll_series_registrants_in_event(event)
+    series_occurrence_reconciled.send(sender=Event, event=event, series=series)
+    return True
+
+
+@register_handler("events.reconcile_series_occurrence")
+@transaction.atomic
+def reconcile_series_occurrence_handler(context: JobContext, payload: JobPayload):
+    del context
+    event_id = _positive_id(payload.get("event_id"), "invalid_series_occurrence_payload")
+    series_id = _positive_id(payload.get("series_id"), "invalid_series_occurrence_payload")
+    _reconcile_series_occurrence(event_id, series_id)
+
+
 @register_handler("events.invite_audiences")
+@transaction.atomic
 def invite_audiences_handler(context: JobContext, payload: JobPayload):
     """Invite a session's derived audiences once (`events.audiences`).
 
@@ -217,7 +250,8 @@ def invite_audiences_handler(context: JobContext, payload: JobPayload):
     event_id = _positive_id(payload.get("event_id"), "invalid_event_audience_payload")
     series_id = _positive_id(payload.get("series_id"), "invalid_event_audience_payload")
     try:
-        invite_linked_audiences(event_id, series_id=series_id)
+        if _reconcile_series_occurrence(event_id, series_id):
+            invite_linked_audiences(event_id, series_id=series_id)
     except ImproperlyConfigured as error:
         raise PermanentJobError("event_audience_invitation_misconfigured") from error
 

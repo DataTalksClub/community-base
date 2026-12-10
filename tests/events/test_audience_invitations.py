@@ -1,10 +1,12 @@
 """Derived audiences are invited once per session, by a session joining its series."""
 
+import json
 from datetime import timedelta
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
+from django.urls import reverse
 from django.utils import timezone
 
 from community_base.events import jobs
@@ -22,6 +24,7 @@ from community_base.events.models import (
     EventRegistration,
     EventSeries,
     SeriesOccurrenceOptOut,
+    SeriesRegistration,
 )
 from community_base.events.registration import (
     register_for_event,
@@ -88,7 +91,7 @@ def invited(settings):
     mailer = Mailer()
     cohorts = {}
 
-    def provider(collection):
+    def provider(collection, _event):
         return cohorts.get(collection.pk, ())
 
     settings.COMMUNITY_BASE = {
@@ -143,7 +146,7 @@ def test_a_provider_without_a_mailer_queues_nothing(settings):
     draft = session(collection, status="draft")
     settings.COMMUNITY_BASE = {
         **settings.COMMUNITY_BASE,
-        "EVENT_SERIES_AUDIENCE_PROVIDER": lambda _series: audience("learner@example.com"),
+        "EVENT_SERIES_AUDIENCE_PROVIDER": lambda _series, _event: audience("learner@example.com"),
     }
 
     publish_event(draft)
@@ -219,6 +222,80 @@ def test_publishing_again_queues_the_same_job_not_a_second_one(invited):
     publish_event(draft)
 
     assert JobIntent.objects.filter(handler=INVITE_AUDIENCES_HANDLER).count() == 1
+
+
+@pytest.mark.parametrize("has_publication_stamp", [True, False])
+def test_publishing_already_announced_session_does_not_create_new_invitation_job(
+    invited, has_publication_stamp
+):
+    _mailer, cohorts = invited
+    collection = series()
+    occurrence = session(collection)
+    if has_publication_stamp:
+        Event.objects.filter(pk=occurrence.pk).update(published_at=timezone.now())
+    cohorts[collection.pk] = audience("learner@example.com")
+
+    publish_event(occurrence)
+
+    assert queued(occurrence) is None
+
+
+def test_reconciliation_seats_standing_signup_before_course_audience_is_invited(invited):
+    _mailer, cohorts = invited
+    collection = series()
+    occurrence = session(collection, status="draft")
+    overlapping = user("member@example.com")
+    cohorts[collection.pk] = audience("MEMBER@example.com", "cohort-only@example.com")
+    publish_event(occurrence)
+    # Signup commits after publication's inline enrollment pass.
+    SeriesRegistration.objects.create(series=collection, user=overlapping)
+
+    run(queued(occurrence))
+
+    assert EventRegistration.objects.get(event=occurrence, user=overlapping).status == (
+        EventRegistration.Status.CONFIRMED
+    )
+    assert invited_emails(occurrence) == {"cohort-only@example.com"}
+
+
+@pytest.mark.parametrize("surface", ["api", "studio"])
+@pytest.mark.parametrize("operation", ["publish", "attach"])
+def test_operator_event_edit_triggers_invitation_for_a_new_occurrence(
+    client, invited, surface, operation
+):
+    _mailer, cohorts = invited
+    staff = user("staff@example.com")
+    staff.is_staff = True
+    staff.save(update_fields=["is_staff"])
+    client.force_login(staff)
+    collection = series()
+    occurrence = session(status="draft" if operation == "publish" else "upcoming")
+    cohorts[collection.pk] = audience("learner@example.com")
+    change = {"event_series": collection.pk, "series_position": 1, "status": "upcoming"}
+
+    if surface == "api":
+        response = client.patch(
+            f"/api/v1/events/{occurrence.pk}", json.dumps(change), content_type="application/json"
+        )
+        assert response.status_code == 200
+    else:
+        response = client.post(
+            reverse("events_studio_edit", kwargs={"event_id": occurrence.pk}),
+            {
+                **change,
+                "title": occurrence.title,
+                "slug": occurrence.slug,
+                "kind": occurrence.kind,
+                "platform": occurrence.platform,
+                "start_datetime": occurrence.start_datetime.isoformat(),
+                "timezone": "UTC",
+                "required_level": 0,
+            },
+        )
+        assert response.status_code == 302
+
+    run(queued(occurrence))
+    assert invited_emails(occurrence) == {"learner@example.com"}
 
 
 def test_nobody_is_invited_to_a_session_they_are_already_part_of(invited):

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import Count, Exists, OuterRef
 from django.utils import timezone
 from django.utils.text import slugify
@@ -89,32 +89,74 @@ def _after_commit(signal, event, **values):
 
 
 @transaction.atomic
-def publish_event(event):
+def publish_event(event, *, previous_status=None):
+    """Publish a session; forms supply the status before their transactional save."""
     event = Event.objects.select_for_update().get(pk=event.pk)
     if event.status not in {"draft", "upcoming"}:
         raise ValidationError("Only draft or upcoming events can be published.")
+    previous_status = event.status if previous_status is None else previous_status
+    first_publication = previous_status == "draft" and event.published_at is None
     event.status = "upcoming"
     event.published_at = event.published_at or timezone.now()
     event.save(update_fields=("status", "published_at", "updated_at"))
     event.public_id = allocate_public_id(event)
-    series_occurrence_joined(event)
+    if previous_status != "upcoming":
+        series_occurrence_joined(event, invite_audiences=first_publication)
     _after_commit(event_published, event)
     return event
 
 
+def _seat_standing_registrants_if_uncontended(event):
+    if connection.features.has_select_for_update:
+        # A caller may already hold the occurrence lock. Never wait here for
+        # a signup or cancellation that locked the series first.
+        try:
+            with transaction.atomic():
+                EventSeries.objects.select_for_update(no_key=True, nowait=True).get(
+                    pk=event.event_series_id
+                )
+        except OperationalError as error:
+            cause = error.__cause__
+            if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) != "55P03":
+                raise
+            return
+    enroll_series_registrants_in_event(event)
+
+
 @transaction.atomic
-def series_occurrence_joined(event):
+def series_occurrence_joined(event, *, invite_audiences=True):
     """A session that is still to come joined its series: seat, then invite.
 
     The one step every "a session joined a series" path shares (publishing it,
     attaching it, a site putting it there).  Standing registrants are seated
-    first, inside the caller's transaction; the derived audiences of the series
-    (``community_base.events.audiences``) are invited by a durable job once that
-    commits, which then sees the seats and invites nobody who holds one.  A
-    session that is over, or one outside any series, does neither.
+    in the caller's transaction if the series lock is available. The durable
+    job covers concurrent standing signups and cancellations before inviting
+    derived audiences.
     """
-    enroll_series_registrants_in_event(event)
-    queue_audience_invitations(event)
+    if event.event_series_id is None or not event.is_upcoming:
+        return event
+    _seat_standing_registrants_if_uncontended(event)
+    if not (invite_audiences and queue_audience_invitations(event)):
+        handler = "events.reconcile_series_occurrence"
+        dispatch_after_commit(
+            handler,
+            f"{handler}:{event.pk}:{event.event_series_id}",
+            {"event_id": event.pk, "series_id": event.event_series_id},
+        )
+    return event
+
+
+def finalize_event_edit(event, *, previous_status, previous_series_id):
+    """Apply lifecycle changes common to API and Studio event edits."""
+    if event.status == "upcoming":
+        if previous_status != "upcoming":
+            return publish_event(event, previous_status=previous_status or "draft")
+        if event.public_id is None:
+            event.public_id = allocate_public_id(event)
+        if event.event_series_id != previous_series_id:
+            series_occurrence_joined(event)
+    elif event.status == "cancelled" and previous_status != "cancelled":
+        return cancel_event(event)
     return event
 
 
@@ -171,7 +213,7 @@ def reschedule_event(event, *, start_datetime, end_datetime=None, reason=""):
 
 @transaction.atomic
 def create_weekly_occurrences(series, *, first_date, count, duration=timedelta(hours=1)):
-    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    series = EventSeries.objects.select_for_update(no_key=True).get(pk=series.pk)
     if series.cadence != "weekly" or series.day_of_week is None or series.start_time is None:
         raise ValidationError("Series must define a weekly cadence.")
     if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 104:
@@ -214,7 +256,7 @@ def create_weekly_occurrences(series, *, first_date, count, duration=timedelta(h
 def attach_event_to_series(event, series, *, position=None):
     """Attach an existing ``Event`` to an ``EventSeries``, assigning ``series_position``."""
     original_event = event
-    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    series = EventSeries.objects.select_for_update(no_key=True).get(pk=series.pk)
     event = Event.objects.select_for_update().get(pk=event.pk)
     if event.event_series_id == series.pk and (
         position is None or event.series_position == position
@@ -222,6 +264,7 @@ def attach_event_to_series(event, series, *, position=None):
         original_event.event_series = series
         original_event.series_position = event.series_position
         return event
+    newly_attached = event.event_series_id != series.pk
     if position is None:
         last_position = (
             series.events.order_by("-series_position")
@@ -240,7 +283,7 @@ def attach_event_to_series(event, series, *, position=None):
     event.save(update_fields=("event_series", "series_position", "updated_at"))
     original_event.event_series = series
     original_event.series_position = position
-    if event.is_upcoming:
+    if newly_attached and event.is_upcoming:
         series_occurrence_joined(event)
     return event
 
@@ -265,7 +308,7 @@ def detach_event_from_series(event):
 @transaction.atomic
 def publish_series_drafts(series):
     """Publish all draft occurrences belonging to ``series``."""
-    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    series = EventSeries.objects.select_for_update(no_key=True).get(pk=series.pk)
     drafts = list(series.events.filter(status="draft").order_by("start_datetime", "pk"))
     published = [publish_event(item) for item in drafts]
     return tuple(published)

@@ -11,12 +11,17 @@ sites keep the same behavior:
 - ending the registration drops the sessions still to come and keeps the past.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event as ThreadEvent
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import connection, connections, transaction
 from django.utils import timezone
 
+from community_base.events import registration as registration_service
+from community_base.events.jobs import reconcile_series_occurrence_handler
 from community_base.events.models import (
     Event,
     EventRegistration,
@@ -33,6 +38,7 @@ from community_base.events.registration import (
     is_series_seat,
     register_for_event,
     register_for_series,
+    register_occurrence_with_series,
     unregister_from_event,
 )
 from community_base.events.services import attach_event_to_series, publish_event
@@ -42,6 +48,7 @@ from community_base.events.signals import (
     series_registered,
     series_registration_cancelled,
 )
+from community_base.jobs.models import JobIntent
 
 pytestmark = pytest.mark.django_db
 
@@ -109,6 +116,7 @@ def test_a_first_registration_seats_every_session_still_to_come(django_capture_o
     assert seat.acquisition_metadata == {
         "source": SERIES_SEAT_SOURCE,
         "series_enrollment": SERIES_ENROLLMENT_REGISTRATION,
+        "series_id": collection.pk,
     }
     # One announcement, after the seats are committed, carrying what was seated.
     assert len(received) == 1
@@ -142,6 +150,153 @@ def test_a_series_with_nothing_published_yet_takes_the_registration_and_seats_la
         ]
         == SERIES_ENROLLMENT_OCCURRENCE
     )
+
+
+@pytest.mark.parametrize("operation", ["publish", "attach"])
+def test_reconciliation_seats_signup_invisible_to_occurrence_transaction(operation):
+    member = user()
+    collection = series()
+    if operation == "publish":
+        occurrence = session(collection, 1, status="draft")
+        publish_event(occurrence)
+    else:
+        occurrence = session()
+        attach_event_to_series(occurrence, collection)
+
+    # Model the committed state after each transaction took its read: signup
+    # saw no eligible occurrence, and publish/attach saw no standing row.
+    SeriesRegistration.objects.create(series=collection, user=member)
+    assert not seats(member)
+    job = JobIntent.objects.get(handler="events.reconcile_series_occurrence")
+
+    reconcile_series_occurrence_handler(None, job.payload)
+    reconcile_series_occurrence_handler(None, job.payload)
+
+    assert EventRegistration.objects.get(event=occurrence, user=member).status == (
+        EventRegistration.Status.CONFIRMED
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_publish_commits_during_standing_signup_on_postgresql(monkeypatch):
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row locks and read-committed snapshots")
+    member = user()
+    collection = series()
+    occurrence = session(collection, 1, status="draft")
+    observed_draft = ThreadEvent()
+    publication_committed = ThreadEvent()
+    eligible_occurrences = registration_service._eligible_occurrences
+
+    def read_occurrences(series):
+        events = eligible_occurrences(series)
+        observed_draft.set()
+        assert publication_committed.wait(timeout=10)
+        return events
+
+    def sign_up():
+        try:
+            return register_for_series(collection, member)
+        finally:
+            connections.close_all()
+
+    monkeypatch.setattr(registration_service, "_eligible_occurrences", read_occurrences)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        signup = pool.submit(sign_up)
+        try:
+            assert observed_draft.wait(timeout=10)
+            publish_event(occurrence)
+            assert not seats(member)
+        finally:
+            publication_committed.set()
+        _standing, created, summary = signup.result(timeout=10)
+
+    assert created and summary.registered == 0
+    job = JobIntent.objects.get(handler="events.reconcile_series_occurrence")
+    reconcile_series_occurrence_handler(None, job.payload)
+    assert seats(member) == {occurrence.pk}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_publish_does_not_seat_a_concurrently_cancelled_subscription_on_postgresql():
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row locks and read-committed snapshots")
+    member = user()
+    collection = series()
+    occurrence = session(collection, 1, status="draft")
+    register_for_series(collection, member)
+    cancellation_pending = ThreadEvent()
+    publication_committed = ThreadEvent()
+
+    def cancel():
+        try:
+            with transaction.atomic():
+                cancel_series_registration(collection, member)
+                cancellation_pending.set()
+                assert publication_committed.wait(timeout=10)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        cancellation = pool.submit(cancel)
+        try:
+            assert cancellation_pending.wait(timeout=10)
+            publish_event(occurrence)
+        finally:
+            publication_committed.set()
+        cancellation.result(timeout=10)
+
+    job = JobIntent.objects.get(handler="events.reconcile_series_occurrence")
+    reconcile_series_occurrence_handler(None, job.payload)
+    assert not seats(member)
+
+
+def test_explicit_occurrence_with_series_restores_only_the_requested_seat():
+    member = user()
+    collection = series()
+    requested = session(collection, 1)
+    skipped = session(collection, 2)
+    register_for_series(collection, member)
+    unregister_from_event(requested, member)
+    unregister_from_event(skipped, member)
+
+    summary = register_occurrence_with_series(member, requested)
+
+    assert summary.registered == 1
+    assert summary.opted_out == 1
+    assert status_of(member, requested) == EventRegistration.Status.CONFIRMED
+    assert status_of(member, skipped) == EventRegistration.Status.CANCELLED
+
+
+def test_cancelling_new_series_preserves_seat_taken_before_occurrence_moved():
+    member = user()
+    old_series = series()
+    new_series = EventSeries.objects.create(name="New series", cadence="none")
+    occurrence = session(old_series, 1)
+    register_for_series(old_series, member)
+    register_for_series(new_series, member)
+    attach_event_to_series(occurrence, new_series)
+
+    summary = cancel_series_registration(new_series, member)
+
+    assert summary.cancelled == 0
+    assert status_of(member, occurrence) == EventRegistration.Status.CONFIRMED
+
+
+def test_registration_rechecks_series_after_locking_occurrence(monkeypatch):
+    member = user()
+    original = series()
+    new_series = EventSeries.objects.create(name="New series", cadence="none")
+    stale_occurrence = session(original, 1)
+    Event.objects.filter(pk=stale_occurrence.pk).update(event_series=new_series)
+    monkeypatch.setattr(
+        registration_service, "_eligible_occurrences", lambda _series: [stale_occurrence]
+    )
+
+    _standing, _created, summary = register_for_series(original, member)
+
+    assert summary.registered == 0
+    assert not seats(member)
 
 
 def test_a_repeated_request_changes_nothing_the_member_decided_since(
@@ -562,10 +717,27 @@ def test_an_audience_without_a_mailer_is_a_configuration_error(settings):
 
     settings.COMMUNITY_BASE = {
         **settings.COMMUNITY_BASE,
-        "EVENT_SERIES_AUDIENCE_PROVIDER": lambda _series: (),
+        "EVENT_SERIES_AUDIENCE_PROVIDER": lambda _series, _event: (),
     }
     assert [message.id for message in checks.check_audience_invitation_hooks(None)] == [
         "community_base.events.E001"
     ]
     settings.COMMUNITY_BASE = {**settings.COMMUNITY_BASE, "EVENT_SERIES_AUDIENCE_PROVIDER": None}
     assert checks.check_audience_invitation_hooks(None) == []
+
+
+def test_rejoining_restores_series_cancelled_seat_without_overriding_individual_skip():
+    member = user()
+    collection = series()
+    first = session(collection, 1)
+    skipped = session(collection, 2)
+    register_for_series(collection, member)
+    unregister_from_event(skipped, member)
+    cancel_series_registration(collection, member)
+
+    _standing, created, summary = register_for_series(collection, member)
+
+    assert created is True
+    assert summary.registered == 1
+    assert status_of(member, first) == EventRegistration.Status.CONFIRMED
+    assert status_of(member, skipped) == EventRegistration.Status.CANCELLED

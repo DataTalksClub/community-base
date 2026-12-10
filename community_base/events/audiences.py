@@ -34,6 +34,7 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.utils import timezone
 
 from community_base.events.models import Event, EventAudienceInvitation, EventRegistration
 from community_base.jobs.dispatch import dispatch_after_commit
@@ -100,19 +101,23 @@ def queue_audience_invitations(event) -> bool:
 
     One durable job per session and series.  A repeated call (the session is
     attached again, a draft is published after an attach) finds the same job and
-    queues nothing more.  ``False`` when there is nothing to do: no series, a
-    session that is over, or a site that configured no audience or no mailer.
+    queues nothing more.  Returns whether a job covers the session, including
+    on a retry. Only sessions that have yet to start can trigger an invitation.
     """
-    if event.event_series_id is None or not event.is_upcoming:
+    if (
+        event.event_series_id is None
+        or not event.is_upcoming
+        or event.start_datetime <= timezone.now()
+    ):
         return False
     if not invitations_configured():
         return False
-    _intent, created = dispatch_after_commit(
+    dispatch_after_commit(
         INVITE_AUDIENCES_HANDLER,
         f"{INVITE_AUDIENCES_HANDLER}:{event.pk}:{event.event_series_id}",
         {"event_id": event.pk, "series_id": event.event_series_id},
     )
-    return created
+    return True
 
 
 def record_invitation_outcome(invitation, *, status, delivery=None, reason=""):
@@ -125,7 +130,7 @@ def record_invitation_outcome(invitation, *, status, delivery=None, reason=""):
     invitation.save(update_fields=("status", "reason", "delivery", "updated_at"))
 
 
-def _linked_audiences(series):
+def _linked_audiences(series, event):
     """``(key, label, recipients)`` per audience, recipients read once and validated.
 
     The provider may hand back a generator, so its recipients are read here, in
@@ -136,7 +141,7 @@ def _linked_audiences(series):
         return ()
     linked = []
     total = 0
-    for audience in provider(series) or ():
+    for audience in provider(series, event) or ():
         if not isinstance(audience, SeriesAudience):
             raise ImproperlyConfigured("Event series audience provider must return SeriesAudience.")
         if not isinstance(audience.key, str) or not AUDIENCE_KEY_PATTERN.fullmatch(audience.key):
@@ -188,7 +193,7 @@ def invite_linked_audiences(event_id, *, series_id=None) -> InvitationReport:
     series = event.event_series
     if series is None or (series_id is not None and series.pk != series_id):
         return InvitationReport(event_id=event.pk, reason="not_in_series")
-    if not event.is_upcoming:
+    if not event.is_upcoming or event.start_datetime <= timezone.now():
         return InvitationReport(event_id=event.pk, reason="not_upcoming")
     mailer = invitation_mailer()
     if mailer is None:
@@ -211,7 +216,7 @@ def invite_linked_audiences(event_id, *, series_id=None) -> InvitationReport:
     report = InvitationReport(event_id=event.pk)
     created = []
     considered = set()
-    for key, label, recipients in _linked_audiences(series):
+    for key, label, recipients in _linked_audiences(series, event):
         rows, invalid = _usable_recipients(recipients)
         report.invalid += invalid
         for email, context in rows:
