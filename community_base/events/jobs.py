@@ -6,6 +6,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from community_base.events.audiences import invite_linked_audiences
 from community_base.events.integrations.hooks import process_recording
 from community_base.events.integrations.zoom import (
     ZoomAmbiguousError,
@@ -201,6 +202,24 @@ def send_reminder_handler(context: JobContext, payload: JobPayload):
         if isinstance(error, PermanentJobError) and error.code == reason:
             raise
         raise PermanentJobError(reason) from error
+
+
+@register_handler("events.invite_audiences")
+def invite_audiences_handler(context: JobContext, payload: JobPayload):
+    """Invite a session's derived audiences once (`events.audiences`).
+
+    A site that misconfigured its audience or its mailer is a programming
+    error and is not retried.  Anything else (a database that went away) is
+    retried by the runner, and the run is safe to repeat: nobody is invited
+    twice.
+    """
+    del context
+    event_id = _positive_id(payload.get("event_id"), "invalid_event_audience_payload")
+    series_id = _positive_id(payload.get("series_id"), "invalid_event_audience_payload")
+    try:
+        invite_linked_audiences(event_id, series_id=series_id)
+    except ImproperlyConfigured as error:
+        raise PermanentJobError("event_audience_invitation_misconfigured") from error
 
 
 @register_handler("events.notify_cancellation")

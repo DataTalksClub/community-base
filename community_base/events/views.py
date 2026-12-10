@@ -17,6 +17,7 @@ from community_base.events.forms import AnonymousEventRegistrationForm, EventFee
 from community_base.events.integrations.calendar import generate_ics
 from community_base.events.models import VISIBILITY_HIDDEN, Event, EventRegistration, EventSeries
 from community_base.events.registration import (
+    cancel_series_registration,
     register_for_event,
     register_for_series,
     unregister_from_event,
@@ -353,18 +354,54 @@ def event_series_detail(request, series_id, slug):
     return _private(response) if (request.user.is_authenticated or visible.is_hidden) else response
 
 
-@require_POST
-def event_series_register(request, series_id, slug):
-    if not request.user.is_authenticated:
-        raise PermissionDenied
+def _public_series_or_404(request, series_id):
     series = get_object_or_404(EventSeries, pk=series_id)
     visible = get_public_series(series, user=request.user)
     if visible is None:
         raise Http404("Event series is not publicly visible.")
-    _standing, _created, summary = register_for_series(visible, request.user)
-    if summary.registered:
+    return visible
+
+
+@require_POST
+def event_series_register(request, series_id, slug):
+    if not request.user.is_authenticated:
+        raise PermissionDenied
+    visible = _public_series_or_404(request, series_id)
+    _standing, created, summary = register_for_series(visible, request.user)
+    if not created:
+        # A repeated request: what the member decided since still stands.
+        messages.info(request, "You are registered for all sessions already.")
+    elif summary.registered:
         noun = "session" if summary.registered == 1 else "sessions"
-        messages.success(request, f"Registered for {summary.registered} upcoming {noun}.")
+        messages.success(
+            request,
+            f"You are registered for all sessions: {summary.registered} upcoming {noun}, "
+            "and every new session as it is added.",
+        )
     else:
-        messages.info(request, "You are registered for this series.")
+        messages.success(
+            request,
+            "You are registered for all sessions. Each new session is added to your "
+            "registration automatically.",
+        )
+    return redirect(event_series_url(visible))
+
+
+@require_POST
+def event_series_cancel(request, series_id, slug):
+    """End the member's standing registration for the series."""
+    if not request.user.is_authenticated:
+        raise PermissionDenied
+    visible = _public_series_or_404(request, series_id)
+    result = cancel_series_registration(visible, request.user)
+    if not result.registered:
+        messages.info(request, "You are not registered for this series.")
+    elif result.cancelled:
+        noun = "session" if result.cancelled == 1 else "sessions"
+        messages.success(
+            request,
+            f"Your series registration is cancelled, with your {result.cancelled} upcoming {noun}.",
+        )
+    else:
+        messages.success(request, "Your series registration is cancelled.")
     return redirect(event_series_url(visible))

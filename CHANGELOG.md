@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+- A series registration stands for every session (intake `5e92fca7`, follow-up).
+  `register_for_series` is safe to repeat: an existing standing registration is
+  left as it is, so a second click or a replayed form adds no second
+  `SeriesRegistration`, no second seat and no second mail, and the sessions the
+  member skipped or cancelled since stay that way. Before, every repeat deleted
+  the member's per-session opt-outs and re-confirmed the seats they cancelled.
+- A fan-out never takes back a seat. `enroll_user_in_series` and
+  `enroll_series_registrants_in_event` leave a seat the member already holds, in
+  any state, exactly as it is and count it as already registered; only the
+  member's own `register_for_event` re-activates a cancelled seat. A fan-out
+  created seat carries `acquisition_metadata["source"] = "series-registration"`
+  and `acquisition_metadata["series_enrollment"]` of `registration` (the member
+  registered for the series) or `occurrence` (a session added later seated
+  them). Sessions are seated soonest first.
+- `cancel_series_registration(series, user)` ends a standing registration: the
+  standing row and its per-session skips go, the sessions still to come lose the
+  seats the standing registration created, and a seat taken directly stays. It
+  returns `SeriesCancellationSummary(registered, cancelled)`.
+- New signals, each sent after the commit: `series_registered` (`series`,
+  `user`, `summary`, `registrations`), `series_occurrence_enrolled` (`series`,
+  `event`, `user`, `registration`) and `series_registration_cancelled`
+  (`series`, `user`, `cancelled`).
+- New `COMMUNITY_BASE` hooks, all optional; without them behavior is as above.
+  `EVENT_ENROLLMENT_GATE(user, event)` adds a site's own rule to who a fan-out
+  may seat (a registration rule, room left). `EVENT_ENROLLMENT_SEATER(event,
+  user, enrollment=...)` seats a member the site's own way and returns
+  `(registration, created)`, or `(None, False)` to hold the session back.
+  `EVENT_SEAT_RELEASER(registration)` ends one seat and returns whether it
+  changed.
+- New route `event_series_cancel` and a package series page whose one primary
+  action is "Register for all sessions", with the registered state and a
+  "Cancel series registration" action. `series_public_context` adds
+  `can_register_for_series` and `opted_out_event_ids`.
+- New `EventAudienceInvitation` (migration `events.0005`) and
+  `community_base.events.audiences`: a series' derived audience, for example the
+  confirmed registrants of the course cohort it belongs to, is invited to each
+  session that joins the series while still to come. One row per person and
+  session (unique) is the record that they were invited, so a retry, a replay or
+  a second audience never invites twice. Nobody is invited to a session they
+  hold a seat for or that their standing registration covers. The work is one
+  durable job, `events.invite_audiences`, per session and series, queued by
+  `services.series_occurrence_joined` (run by `publish_event` and
+  `attach_event_to_series`). The package sends nothing: a site supplies the
+  audience through `EVENT_SERIES_AUDIENCE_PROVIDER(series)` and the mail through
+  `EVENT_AUDIENCE_INVITATION_MAILER(event, invitations)`, which settles each
+  invitation with `record_invitation_outcome` inside the job's transaction.
+  A session that is over, one linked in bulk by `reconcile_events_into_series`,
+  and every session published before the hooks were set is never announced, so
+  a deploy or a backfill sends nothing. `community_base.events.E001` reports an
+  audience provider without a mailer.
+- `tests/events/test_series_standing_registration.py` pins the series
+  registration contract AI Shipping Labs settled in its native events app
+  (issues #857 and #1460) against the package functions.
+
 ## 0.5.48
 
 - A service announcement stays Queued until Relay reports a send (intake `9a29c3d8`).

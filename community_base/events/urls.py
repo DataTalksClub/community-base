@@ -11,6 +11,11 @@ urlpatterns = [
         name="event_series_register",
     ),
     path(
+        "series/<int:series_id>/<slug:slug>/cancel/",
+        views.event_series_cancel,
+        name="event_series_cancel",
+    ),
+    path(
         "series/<int:series_id>/<slug:slug>/",
         views.event_series_detail,
         name="event_series_detail",

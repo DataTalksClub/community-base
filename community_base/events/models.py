@@ -496,6 +496,61 @@ class SeriesOccurrenceOptOut(models.Model):
             raise ValidationError("Opt-out event must belong to its series.")
 
 
+class EventAudienceInvitation(models.Model):
+    """One member of a derived audience invited to one event, once.
+
+    A site names the audiences a series reaches (``EVENT_SERIES_AUDIENCE_PROVIDER``,
+    for example the registrants of the course cohort the series belongs to).  When a
+    session joins the series, each of them gets one row here: the row is the record
+    that the person was invited, so a retry, a replay or a second audience never
+    invites them twice.  It holds no seat: registering stays the person's own choice.
+
+    ``status`` is what the site's mailer (``EVENT_AUDIENCE_INVITATION_MAILER``)
+    reported; ``delivery`` is the mail it recorded.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        QUEUED = "queued", "Queued"
+        SENT = "sent", "Sent"
+        SUPPRESSED = "suppressed", "Suppressed"
+        SKIPPED = "skipped", "Skipped"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="audience_invitations")
+    audience_key = models.CharField(max_length=100)
+    audience_label = models.CharField(max_length=300, blank=True, default="")
+    recipient_email = models.EmailField(max_length=254)
+    context = models.JSONField(default=dict, blank=True)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    reason = models.CharField(max_length=128, blank=True, default="")
+    delivery = models.ForeignKey(
+        "cb_mail.EmailDelivery",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="event_audience_invitations",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = (
+            # One invitation per person per session, whichever audience named them.
+            models.UniqueConstraint(
+                fields=("event", "recipient_email"),
+                name="events_audience_invitation_recipient_unique",
+            ),
+        )
+
+    def __str__(self):
+        return f"{self.recipient_email} - invited to {self.event}"
+
+
 class EventReminder(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"

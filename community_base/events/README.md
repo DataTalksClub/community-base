@@ -49,7 +49,7 @@ event is addressed by its canonical URL only; superseded paths return 404.
 The package owns these stable URL names:
 
 - `events_list` and `event_detail`
-- `event_series_detail`, `event_series_redirect` and `event_series_register`
+- `event_series_detail`, `event_series_redirect`, `event_series_register` and `event_series_cancel`
 - `event_register`, `event_unregister` and `event_feedback`
 - `event_registration_verify` and `event_registration_manage`
 - `event_calendar`
@@ -74,6 +74,38 @@ and `community_base.events.services` (`attach_event_to_series`, `detach_event_fr
 or detach events, and publish draft occurrences from Studio (`events_studio_series_list`,
 `events_studio_series_detail`, `events_studio_series_edit`) or the `event-series` API routes.
 
+### Standing registration
+
+`register_for_series` in `community_base.events.registration` is one standing `SeriesRegistration`
+per member and series: every session still to come seats them, and so does each session that joins
+the series later (`publish_event` and `attach_event_to_series` both run
+`services.series_occurrence_joined`; a site that puts a published session into a series its own way
+calls it too). A seat a member already holds, in any state, is never touched by a fan-out: a
+cancelled or skipped session stays that way, and only the member's own `register_for_event` takes
+it back. A repeated `register_for_series` is therefore safe: one standing row, no second seat, no
+second mail.
+
+`cancel_series_registration` ends it. The standing row and its per-session skips go, the sessions
+still to come lose the seats the standing registration created
+(`acquisition_metadata["source"] == "series-registration"`), and a seat taken directly stays.
+`unregister_from_event` on one session of a series the member is registered for records a
+`SeriesOccurrenceOptOut` instead, so the rest of the series is kept.
+
+Signals, all sent after the commit: `series_registered` (`series`, `user`, `summary`,
+`registrations` created), `series_occurrence_enrolled` (`series`, `event`, `user`, `registration`)
+and `series_registration_cancelled` (`series`, `user`, `cancelled`). `event_registered` is sent for
+every seat a fan-out creates, as it is for a direct registration.
+
+### Derived audiences
+
+A course's registrants did not ask for its sessions, so they are invited, not seated.
+`community_base.events.audiences` runs one durable job, `events.invite_audiences`, when a session
+that is still to come joins a series, and writes one `EventAudienceInvitation` per person
+(unique per session and address, whichever audience named them). Nobody is invited to a session
+they hold a seat for or that their standing registration covers. A session that is over, one linked
+by `reconcile_events_into_series` (the backfills), and every session published before the hooks
+were configured is never announced, so a deploy or a backfill sends nothing.
+
 ## Configuration and hooks
 
 Configure `SITE_URL`, `ACCESS_POLICY` and `EVENT_URL_STYLE` in `COMMUNITY_BASE` for every site. Set
@@ -89,6 +121,18 @@ You can provide these optional callables:
 
 - `HOST_PROFILE_RESOLVER` maps a package host to a site profile URL.
 - `EVENT_SERIES_ENTITLEMENT_CHECK` returns whether a user may access a hidden `EventSeries`.
+- `EVENT_ENROLLMENT_GATE(user, event)` returns whether a fan-out may seat the member there, on
+  top of the session being ahead and accessible (a site's registration rule, room left).
+- `EVENT_ENROLLMENT_SEATER(event, user, enrollment=...)` seats a member the site's own way and
+  returns `(registration, created)`; `(None, False)` holds the session back. The default creates a
+  confirmed seat and never re-activates one.
+- `EVENT_SEAT_RELEASER(registration)` ends one seat the standing registration created and returns
+  whether it changed. The default cancels an active seat.
+- `EVENT_SERIES_AUDIENCE_PROVIDER(series)` returns the series' derived audiences
+  (`SeriesAudience(key, recipients, label)` of `AudienceRecipient(email, context)`).
+- `EVENT_AUDIENCE_INVITATION_MAILER(event, invitations)` records the site's mail for the
+  invitations it is given and settles each with `record_invitation_outcome`, inside the job's
+  transaction. `community_base.events.E001` reports a provider without a mailer.
 - `EVENT_BANNER_GENERATOR` returns a banner URL.
 - `EVENT_WRITEUP_RESOLVER` returns a dictionary with `url` and `title`.
 - `EVENT_RECORDING_PROCESSOR` converts an opaque provider reference into safe recording URLs.
@@ -106,6 +150,7 @@ The app registers these durable handlers:
 - `events.expire_registration_verifications`
 - `events.sync_zoom`
 - `events.process_recording`
+- `events.invite_audiences`
 
 Reminder planning and verification expiry run every 15 minutes, while provider jobs store scalar
 IDs or opaque references. A durable `EventIntegrationAttempt` row prevents a retry from repeating

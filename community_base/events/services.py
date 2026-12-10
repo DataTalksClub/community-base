@@ -7,6 +7,7 @@ from django.db.models import Count, Exists, OuterRef
 from django.utils import timezone
 from django.utils.text import slugify
 
+from community_base.events.audiences import queue_audience_invitations
 from community_base.events.models import (
     PUBLIC_EVENT_STATUSES,
     VISIBILITY_HIDDEN,
@@ -15,6 +16,7 @@ from community_base.events.models import (
     EventRegistration,
     EventReminder,
     EventSeries,
+    SeriesOccurrenceOptOut,
     SeriesRegistration,
 )
 from community_base.events.registration import enroll_series_registrants_in_event
@@ -95,8 +97,24 @@ def publish_event(event):
     event.published_at = event.published_at or timezone.now()
     event.save(update_fields=("status", "published_at", "updated_at"))
     event.public_id = allocate_public_id(event)
-    enroll_series_registrants_in_event(event)
+    series_occurrence_joined(event)
     _after_commit(event_published, event)
+    return event
+
+
+@transaction.atomic
+def series_occurrence_joined(event):
+    """A session that is still to come joined its series: seat, then invite.
+
+    The one step every "a session joined a series" path shares (publishing it,
+    attaching it, a site putting it there).  Standing registrants are seated
+    first, inside the caller's transaction; the derived audiences of the series
+    (``community_base.events.audiences``) are invited by a durable job once that
+    commits, which then sees the seats and invites nobody who holds one.  A
+    session that is over, or one outside any series, does neither.
+    """
+    enroll_series_registrants_in_event(event)
+    queue_audience_invitations(event)
     return event
 
 
@@ -223,7 +241,7 @@ def attach_event_to_series(event, series, *, position=None):
     original_event.event_series = series
     original_event.series_position = position
     if event.is_upcoming:
-        enroll_series_registrants_in_event(event)
+        series_occurrence_joined(event)
     return event
 
 
@@ -342,6 +360,7 @@ def series_public_context(series, *, user=None):
     is_authenticated = bool(user is not None and getattr(user, "is_authenticated", False))
     is_series_registered = False
     registered_event_ids = set()
+    opted_out_event_ids = set()
     if is_authenticated:
         is_series_registered = SeriesRegistration.objects.filter(series=series, user=user).exists()
         registered_event_ids = set(
@@ -353,6 +372,12 @@ def series_public_context(series, *, user=None):
                     EventRegistration.Status.CONFIRMED,
                 ),
             ).values_list("event_id", flat=True)
+        )
+        # A session the member skipped while staying registered for the series.
+        opted_out_event_ids = set(
+            SeriesOccurrenceOptOut.objects.filter(series=series, user=user).values_list(
+                "event_id", flat=True
+            )
         )
 
     has_upcoming_to_register = any(
@@ -367,8 +392,13 @@ def series_public_context(series, *, user=None):
         "schedule_label": series.schedule_label,
         "is_series_registered": is_series_registered,
         "registered_event_ids": registered_event_ids,
+        "opted_out_event_ids": opted_out_event_ids,
         "upcoming_count": len(upcoming_events),
         "has_upcoming_to_register": has_upcoming_to_register,
+        # "Register for all sessions" is one standing registration.  It is
+        # offered to every member who does not hold it yet, whether or not
+        # a session is scheduled now: sessions added later are the point.
+        "can_register_for_series": is_authenticated and not is_series_registered,
         "display_timezone": _valid_timezone_name(series.timezone),
     }
 
@@ -393,4 +423,5 @@ __all__ = [
     "resolve_event_series",
     "series_public_context",
     "series_public_events",
+    "series_occurrence_joined",
 ]

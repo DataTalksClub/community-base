@@ -16,15 +16,27 @@
 
   {% if messages %}<ul class="cb-messages">{% for message in messages %}<li>{{ message }}</li>{% endfor %}</ul>{% endif %}
 
-  {% if request.user.is_authenticated and has_upcoming_to_register %}
-    <section class="cb-section">
-      <form method="post" action="{% url 'event_series_register' series_id=series.pk slug=series.slug %}">
+  {% if is_series_registered %}
+    <section class="cb-section cb-series-registration">
+      <p class="cb-note">
+        You are registered for all sessions. New sessions are added to your registration
+        automatically.
+      </p>
+      <form method="post" action="{% url 'event_series_cancel' series_id=series.pk slug=series.slug %}">
         {% csrf_token %}
-        <button class="cb-button cb-button-primary" type="submit">Register for upcoming sessions</button>
+        <button class="cb-button cb-button-secondary" type="submit">Cancel series registration</button>
       </form>
     </section>
-  {% elif request.user.is_authenticated and is_series_registered %}
-    <p class="cb-note">You are registered for this series.</p>
+  {% elif request.user.is_authenticated and can_register_for_series %}
+    <section class="cb-section cb-series-registration">
+      <form method="post" action="{% url 'event_series_register' series_id=series.pk slug=series.slug %}">
+        {% csrf_token %}
+        <button class="cb-button cb-button-primary" type="submit">Register for all sessions</button>
+      </form>
+      <p class="cb-note">
+        You are registered for every upcoming session, and for each new session as it is added.
+      </p>
+    </section>
   {% endif %}
 
   <section class="cb-section" aria-labelledby="series-sessions">
@@ -34,7 +46,7 @@
         <p>
           <time datetime="{{ event.start_datetime|date:'c' }}">{{ event.start_datetime }}</time>
           {% if event.status == "draft" %} · Draft{% elif event.status == "cancelled" %} · Cancelled{% endif %}
-          {% if event.pk in registered_event_ids %} · Registered{% endif %}
+          {% if event.pk in registered_event_ids %} · Registered{% elif event.pk in opted_out_event_ids %} · Skipped{% endif %}
         </p>
         <h3><a href="{{ event.get_absolute_url }}">{{ event.title }}</a></h3>
         {% if event.description %}<p>{{ event.description|truncatewords:40 }}</p>{% endif %}
