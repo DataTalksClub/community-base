@@ -48,6 +48,8 @@ def poll(client, device_code, ip="10.0.0.2"):
     grant = DeviceGrant.objects.filter(device_code_hash=codes.sha256_hex(device_code)).first()
     if grant is not None:
         DeviceGrant.objects.filter(pk=grant.pk).update(last_poll_at=None)
+    # As if the poll interval had passed: the cached poll time goes too.
+    cache.delete(f"device-pending:{codes.sha256_hex(device_code)}:last")
     response = client.post(
         "/api/auth/device/token",
         data=json.dumps({"device_code": device_code}),

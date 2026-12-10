@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.48.1
+
+- Device login: a pending poll answers from the cache (website intake
+  `14588913`). The first poll that finds its grant pending flags it in the
+  default cache (`device-pending:<device code hash>`) for 30 seconds; the polls
+  inside that window answer `authorization_pending` (or `slow_down`, from the
+  cached poll time) with no database statement. Approving or denying marks the
+  flag decided at once and again on commit, so the next poll reads the grant
+  from the database; a cache outage takes the database path. A patch release
+  of 0.5.48 with only this change, so a site can take it without the unreleased
+  events work on main.
+
 ## 0.5.48
 
 - A service announcement stays Queued until Relay reports a send (intake `9a29c3d8`).
