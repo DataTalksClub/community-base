@@ -169,7 +169,8 @@ class ArchiveSession:
 
     def request(self, *args, **kwargs):
         self.calls += 1
-        return ArchiveResponse(b"" if self.calls == 1 else self.body)
+        advertisement = f"001e# service=git-upload-pack\n0000{SHA} HEAD\0caps\n".encode()
+        return ArchiveResponse(advertisement if self.calls == 1 else self.body)
 
 
 def _special_archive(member_type, name="unsafe"):

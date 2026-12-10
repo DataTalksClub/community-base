@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.52
+
+- Content sync keeps public repositories off the GitHub REST API when no GitHub
+  App credentials are configured (DTC production incident 2026-12-09: every
+  sync failed with "GitHub request failed with status 403" because the
+  anonymous 60 requests/hour quota of the shared egress IP was exhausted by
+  other processes). `GitHubClient` now resolves the commit from the git
+  smart-HTTP ref advertisement (`github.com/<repo>.git/info/refs`) and
+  downloads `codeload.github.com/<repo>/tar.gz/<sha>`, neither of which is
+  charged against the REST quota. With App credentials the authenticated REST
+  path is unchanged. A refused request now says why: `rate limited` vs
+  `credentials rejected`/`forbidden`, the quota left, its reset time (UTC),
+  `Retry-After` and GitHub's own message.
+
 ## 0.5.51
 
 - Device login: a pending poll answers from the cache (website intake
