@@ -14,7 +14,7 @@
         <h2 id="delivery-summary-heading" class="text-sm font-semibold text-foreground">Delivery summary</h2>
         <p class="mt-1 text-xs text-muted-foreground" data-testid="announcement-relay-status">
           {% if submission.state == "accepted" %}
-          Relay accepted the whole audience as one batch on {{ submission.at|date:"M d, Y H:i" }}. The counts below are Relay's reports.
+          Relay accepted the batch on {{ submission.at|date:"M d, Y H:i" }}. The counts are Relay's reports for all <span data-testid="announcement-count-recipients">{{ summary.recipient_count }}</span> recipients.
           {% elif submission.state == "not_accepted" %}
           Relay has not accepted this batch ({{ submission.code|default:"submission failed" }}). No recipient has been sent anything.
           {% elif submission.state == "waiting" %}
@@ -30,8 +30,8 @@
     </div>
     <dl class="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
       <div>
-        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Recipients</dt>
-        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-recipients">{{ summary.recipient_count }}</dd>
+        <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Queued at Relay</dt>
+        <dd class="mt-1 text-base font-semibold text-foreground" data-testid="announcement-count-queued">{{ summary.queued_count }}</dd>
       </div>
       <div>
         <dt class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Sent</dt>

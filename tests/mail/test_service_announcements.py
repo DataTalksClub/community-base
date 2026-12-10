@@ -147,9 +147,12 @@ def test_queue_and_deliver_dedupes_and_handles_suppression():
     # Re-running delivery must not duplicate EmailDelivery rows.
     deliver_service_announcement(draft.pk)
     refreshed = ServiceAnnouncement.objects.get(pk=draft.pk)
-    assert refreshed.status == ServiceAnnouncement.Status.SENT
+    # The memory backend, like Relay's answer, only holds the message. Nothing
+    # reports a send, so the announcement stays queued and nothing is sent.
+    assert refreshed.status == ServiceAnnouncement.Status.QUEUED
+    assert refreshed.completed_at is None
     assert refreshed.recipient_count == 2
-    assert refreshed.sent_count == 1
+    assert refreshed.sent_count == 0
     assert refreshed.suppressed_count == 1
     assert refreshed.failed_count == 0
     assert EmailDelivery.objects.count() == 2
@@ -159,6 +162,9 @@ def test_queue_and_deliver_dedupes_and_handles_suppression():
         ).count()
         == 1
     )
+    assert not ServiceAnnouncementRecipient.objects.filter(
+        announcement=refreshed, status=ServiceAnnouncementRecipient.Status.SENT
+    ).exists()
     # Scope 99 recipient was never touched.
     assert not EmailDelivery.objects.filter(recipient_email="other@example.test").exists()
 

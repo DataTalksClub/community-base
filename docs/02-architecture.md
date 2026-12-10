@@ -428,6 +428,12 @@ domain service (in a transaction)
        -> Relay creates one message per member; a key it holds is a replay, not a second send
        -> the answer moves each member to queued or suppressed with Relay's reason
   -> callbacks and reconciliation reach each member by the same key, as for any delivery
+  -> the submission job schedules cb_mail.check_service_announcement, which reads Relay back:
+       -> GET /api/transactional/messages?since=<just before queueing>, pages of 1000 rows
+       -> community_base.mail.reconciliation.reconcile_deliveries projects what Relay reports
+          onto each member: queued, sent, delivered, suppressed, failed, bounced or complained
+       -> a member counts as sent only on `sent` or `delivered`; further reads follow at growing
+          delays until every member has an outcome
 ```
 
 Sending an email (`ses_local` backend, AISL until D13):

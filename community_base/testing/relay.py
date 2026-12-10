@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from community_base.mail.relay import BATCH_SEND_PATH
+from community_base.mail.relay import BATCH_SEND_PATH, MESSAGES_PAGE_LIMIT
 
 
 @dataclass
@@ -129,7 +129,7 @@ class FakeRelay:
         if method == "POST" and path == BATCH_SEND_PATH:
             return self._send_batch(payload)
         if method == "GET" and path == "/api/transactional/messages":
-            return FakeResponse(200, {"messages": list(self.messages.values())})
+            return self._messages(kwargs.get("params") or {})
         if method == "GET" and path == "/api/transactional/templates":
             return FakeResponse(200, {"templates": list(self.templates.values())})
         if path.startswith("/api/transactional/templates/"):
@@ -288,6 +288,36 @@ class FakeRelay:
                 "skipped_count": new_skipped,
                 "idempotent_replay_count": replayed,
                 "skipped": skipped,
+            },
+        )
+
+    def _messages(self, params):
+        # The reconciliation contract: the authenticated client's messages
+        # updated at or after `since`, oldest first, capped at 1000 rows. A
+        # message without an idempotency key is never reported.
+        raw = params.get("since")
+        try:
+            since = datetime.fromisoformat(raw.strip()) if isinstance(raw, str) else None
+        except ValueError:
+            since = None
+        if since is None:
+            return self._validation_error({"since": "must_be_iso_datetime"})
+        if since.tzinfo is None:
+            since = since.astimezone()
+        reported = sorted(
+            (message for message in self.messages.values() if message["idempotency_key"]),
+            key=lambda message: (datetime.fromisoformat(message["updated_at"]), message["id"]),
+        )
+        return FakeResponse(
+            200,
+            {
+                "messages": copy.deepcopy(
+                    [
+                        message
+                        for message in reported
+                        if datetime.fromisoformat(message["updated_at"]) >= since
+                    ][:MESSAGES_PAGE_LIMIT]
+                )
             },
         )
 

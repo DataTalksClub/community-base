@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- A service announcement stays Queued until Relay reports a send (intake `9a29c3d8`).
+  In v0.5.46 a recipient counted as sent as soon as Relay held the message, so a
+  batch Relay had only queued read as Sent. `queued`, `leased`, `retryable` and
+  `ambiguous` deliveries now count as not sent; only `provider_accepted` and
+  `delivered` do. A member Relay holds stays `pending` on its recipient row.
+- A `delivery.accepted` callback projects as `queued`, and its `CallbackEvent` records
+  that state. Relay posts the event when it queues a message and again when it hands
+  the message to the provider, and the payload does not say which. It announces no
+  permanent failure at all.
+- The package reads an announcement back from Relay. The submission job schedules
+  `cb_mail.check_service_announcement`, which runs `reconcile_deliveries` over
+  `GET /api/transactional/messages?since=` and stores what Relay reports. Reads follow
+  after 4, 15, 60 and 360 minutes until every recipient has an outcome. One read
+  covers the whole announcement in pages, never a request per recipient.
+- `reconcile_deliveries` reads a window longer than Relay's 1000-row page to its end
+  and returns the cursor it reached and whether Relay's list ended. It read nothing
+  past the first page before.
+- `summarize_announcements` returns `queued_count` and `settled`; `pending_count`
+  keeps meaning the recipients Relay never accepted. The announcement detail page
+  shows a Queued at Relay count in place of the Recipients tile and names the
+  audience size in its status line. A site that overrides
+  `community_base/mail/announcements/detail.html` can bind a tile to
+  `summary.queued_count`.
+- `FakeRelay` answers the message list as Relay does: only messages updated at or
+  after `since`, oldest first, capped at 1000 rows.
+- The committed `studio.css` is rebuilt. It lacked `grid-cols-2` and `sm:grid-cols-3`,
+  so the announcement delivery tiles stacked in one column; they now lay out 3 x 2 on
+  desktop and 2 x 3 on a phone.
+- No migration, setting or job schedule is added.
+
 ## 0.5.46
 
 - The announcement Studio routes and the Announcements menu entry exist only where the

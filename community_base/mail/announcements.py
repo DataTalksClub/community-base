@@ -5,16 +5,18 @@ import logging
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, OuterRef, Subquery
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.utils.safestring import mark_safe
 
 from community_base.content_sync.rendering import render_markdown
-from community_base.jobs.dispatch import dispatch_after_commit
+from community_base.jobs.dispatch import DispatchConflict, dispatch_after_commit
 from community_base.jobs.models import JobIntent
 from community_base.kernel.conf import get
 from community_base.kernel.hooks import resolve
@@ -25,6 +27,7 @@ from community_base.mail.models import (
     ServiceAnnouncement,
     ServiceAnnouncementRecipient,
 )
+from community_base.mail.reconciliation import reconcile_deliveries
 from community_base.mail.service import MailError, send
 
 logger = logging.getLogger(__name__)
@@ -205,14 +208,22 @@ def save_announcement_draft(
     return announcement
 
 
-# Delivery states Relay reports once it holds a message for a recipient. A
-# recipient is counted as sent on these and on nothing earlier.
+# Delivery states in which Relay reports that the provider accepted a
+# recipient's message. A recipient is counted as sent on these and on nothing
+# earlier.
 SENT_STATES = frozenset(
+    {
+        EmailDelivery.State.PROVIDER_ACCEPTED,
+        EmailDelivery.State.DELIVERED,
+    }
+)
+# Relay holds the message and has not reported a send: queued for its worker,
+# leased for one, retrying, or unknown after an uncertain answer. None of them
+# is a send, so each counts against the announcement as still pending.
+QUEUED_STATES = frozenset(
     {
         EmailDelivery.State.QUEUED,
         EmailDelivery.State.LEASED,
-        EmailDelivery.State.PROVIDER_ACCEPTED,
-        EmailDelivery.State.DELIVERED,
         EmailDelivery.State.RETRYABLE,
         EmailDelivery.State.AMBIGUOUS,
     }
@@ -238,6 +249,28 @@ RECIPIENT_STATUS = {
     EmailDelivery.State.COMPLAINED: ("failed", "Complained"),
 }
 
+# Relay's answer to a batch, and its `delivery.accepted` callback, both mean
+# only that it holds the message. The package reads the announcement back from
+# Relay's message list to learn what it did, at these delays after the
+# submission, until every recipient is settled.
+RELAY_CHECK_DELAYS = (
+    timedelta(minutes=1),
+    timedelta(minutes=4),
+    timedelta(minutes=15),
+    timedelta(minutes=60),
+    timedelta(hours=6),
+)
+RELAY_CHECK_HANDLER = "cb_mail.check_service_announcement"
+# A Relay outage should outlast a few quick retries, or the reads stop.
+RELAY_CHECK_ATTEMPTS = 8
+# Relay stamps messages with its own clock. Reading from a little before the
+# announcement was queued covers a Relay clock that runs behind the site's.
+RELAY_CLOCK_SKEW = timedelta(minutes=5)
+# One read is bounded, because a job handler runs inside Relay's webhook call.
+# A read that reaches either bound continues from its cursor in the next run.
+RELAY_CHECK_PAGES = 5
+RELAY_CHECK_SECONDS = 20.0
+
 
 @dataclass(frozen=True, slots=True)
 class AnnouncementDelivery:
@@ -245,7 +278,9 @@ class AnnouncementDelivery:
 
     Every number is counted from the delivery projection that Relay's answer,
     its callbacks and reconciliation write. A recipient is `sent` once Relay
-    holds a message for them and `delivered` only once Relay says so.
+    reports the provider accepted their message and `delivered` only once
+    Relay says so. `queued_count` recipients are held by Relay and not yet
+    reported sent; `pending_count` recipients were never accepted by Relay.
     """
 
     recipient_count: int = 0
@@ -253,9 +288,15 @@ class AnnouncementDelivery:
     delivered_count: int = 0
     suppressed_count: int = 0
     failed_count: int = 0
+    queued_count: int = 0
     pending_count: int = 0
     status: str = ServiceAnnouncement.Status.DRAFT
     status_label: str = ServiceAnnouncement.Status.DRAFT.label
+
+    @property
+    def settled(self) -> bool:
+        """Whether Relay has reported an outcome for every recipient."""
+        return self.queued_count == 0 and self.pending_count == 0
 
 
 def summarize_announcements(
@@ -292,16 +333,20 @@ def _rollup(
         return sum(states.get((announcement.pk, state), 0) for state in values)
 
     sent = counted(SENT_STATES)
+    queued = counted(QUEUED_STATES)
     pending = counted((EmailDelivery.State.PENDING,))
     failed = counted(FAILED_STATES)
     suppressed = counted((EmailDelivery.State.SUPPRESSED,))
     if announcement.queued_at is None:
         status = ServiceAnnouncement.Status.DRAFT
-    elif pending:
-        # Nothing reached Relay, and the submission job will not run again.
+    elif pending or queued:
+        # Relay has not reported an outcome for every recipient yet. A batch
+        # that never reached Relay, and whose submission job will not run
+        # again, failed.
+        reached_relay = bool(sent or queued)
         status = (
             ServiceAnnouncement.Status.FAILED
-            if abandoned and sent == 0
+            if abandoned and pending and not reached_relay
             else ServiceAnnouncement.Status.QUEUED
         )
     elif sent:
@@ -311,11 +356,12 @@ def _rollup(
             ServiceAnnouncement.Status.FAILED if failed else ServiceAnnouncement.Status.SUPPRESSED
         )
     return AnnouncementDelivery(
-        recipient_count=sent + pending + failed + suppressed,
+        recipient_count=sent + queued + pending + failed + suppressed,
         sent_count=sent,
         delivered_count=counted((EmailDelivery.State.DELIVERED,)),
         suppressed_count=suppressed,
         failed_count=failed,
+        queued_count=queued,
         pending_count=pending,
         status=status,
         status_label=announcement_status_label(status),
@@ -477,8 +523,9 @@ def deliver_service_announcement(
 
     The audience was resolved and frozen when the announcement was queued, so
     the adapter is not consulted again: what was queued is exactly what is
-    submitted. Only Relay's answer, its callbacks and reconciliation move a
-    recipient on from here.
+    submitted. Relay's answer says which members it holds and which it skipped.
+    A held member is queued, not sent: only what Relay reports afterwards, read
+    back by `check_service_announcement`, moves a recipient on from here.
     """
     del adapter
     announcement = (
@@ -505,7 +552,117 @@ def deliver_service_announcement(
         )
         _record_relay_answer(batch_key, members, result)
         announcement.relay_submitted_at = timezone.now()
-    return _store_rollup(announcement, extra=("relay_submitted_at",) if members else ())
+    _store_rollup(announcement, extra=("relay_submitted_at",) if members else ())
+    if members and _relay_backend_in_use():
+        # Relay holds the batch now, and nothing it sends by itself says when
+        # the provider takes it. The package reads the announcement back.
+        _schedule_relay_check(
+            announcement,
+            check=1,
+            part=0,
+            since=announcement.queued_at - RELAY_CLOCK_SKEW,
+            delay=RELAY_CHECK_DELAYS[0],
+        )
+    return announcement
+
+
+def check_service_announcement(
+    announcement_id: uuid.UUID | str,
+    *,
+    check: int,
+    since: datetime | str,
+    part: int = 0,
+    client=None,
+) -> AnnouncementDelivery:
+    """Read what Relay reports for one announcement and store the rollup.
+
+    One read covers the whole announcement: pages of Relay's message list
+    since `since`, never a request per recipient. A read that uses its budget
+    before Relay's list ends continues from the cursor it reached, in the next
+    run of the same check. Once a read has reached the end, an announcement
+    Relay has not settled gets its next read at the next delay.
+    """
+    announcement = (
+        ServiceAnnouncement.objects.select_related("submission_job")
+        .filter(pk=announcement_id)
+        .first()
+    )
+    if announcement is None:
+        raise AnnouncementError("Announcement not found.")
+    if isinstance(since, str):
+        since = parse_datetime(since)
+    if not isinstance(since, datetime):
+        raise AnnouncementError("The Relay cursor is missing.")
+    result = reconcile_deliveries(
+        since,
+        client=client or _relay_client(),
+        max_pages=RELAY_CHECK_PAGES,
+        max_seconds=RELAY_CHECK_SECONDS,
+    )
+    if not result.exhausted:
+        _schedule_relay_check(
+            announcement, check=check, part=part + 1, since=result.through, delay=timedelta(0)
+        )
+        return summarize_announcements([announcement])[announcement.pk]
+    summary = _store_rollup(announcement)
+    if not summary.settled and check < len(RELAY_CHECK_DELAYS):
+        _schedule_relay_check(
+            announcement,
+            check=check + 1,
+            part=0,
+            since=announcement.queued_at - RELAY_CLOCK_SKEW,
+            delay=RELAY_CHECK_DELAYS[check],
+        )
+    return summary
+
+
+def _relay_backend_in_use() -> bool:
+    """Whether the selected mail backend is Relay, the one that can be read back."""
+    from community_base.mail.backends import relay as relay_backend
+
+    return get_backend() is relay_backend
+
+
+def _relay_client():
+    # The factory the batch submission uses, so a site's diagnostic wrapper and
+    # a test's stand-in apply to the readback as well.
+    from community_base.mail.backends import relay
+
+    return relay.configured_client()
+
+
+def _schedule_relay_check(
+    announcement: ServiceAnnouncement,
+    *,
+    check: int,
+    part: int,
+    since: datetime,
+    delay: timedelta,
+) -> None:
+    """Queue one bounded read of what Relay holds for an announcement."""
+    try:
+        with transaction.atomic():
+            dispatch_after_commit(
+                RELAY_CHECK_HANDLER,
+                key=f"cb_mail.announcement-check:{announcement.pk}:{check}:{part}",
+                payload={
+                    "announcement_id": str(announcement.pk),
+                    "check": check,
+                    "part": part,
+                    "since": since.isoformat(),
+                },
+                max_attempts=RELAY_CHECK_ATTEMPTS,
+                available_at=timezone.now() + delay,
+            )
+    except DispatchConflict:
+        # A retry of the run that queued this step queued it again, from a
+        # cursor a little older. That read covers this one.
+        logger.info(
+            "Service announcement Relay check already queued announcement=%s check=%s part=%s",
+            announcement.pk,
+            check,
+            part,
+        )
 
 
 def _record_relay_answer(
@@ -513,7 +670,11 @@ def _record_relay_answer(
     members: list[ServiceAnnouncementRecipient],
     result: BatchResult,
 ) -> None:
-    """Write Relay's per-member verdict onto the frozen recipient rows."""
+    """Write the members Relay skipped onto the frozen recipient rows.
+
+    A member Relay holds is not sent: it stays pending here until Relay reports
+    the send.
+    """
     skipped = {item.member_key: item for item in result.skipped}
     now = timezone.now()
     with transaction.atomic():
@@ -521,16 +682,14 @@ def _record_relay_answer(
             member_key = member.delivery.idempotency_key.removeprefix(f"{batch_key}:")
             item = skipped.get(member_key)
             if item is None:
-                fields = {"status": ServiceAnnouncementRecipient.Status.SENT, "reason_code": ""}
-            else:
-                fields = {
-                    "status": ServiceAnnouncementRecipient.Status.SUPPRESSED,
-                    "reason_code": item.reason,
-                }
-            fields["updated_at"] = now
+                continue
             ServiceAnnouncementRecipient.objects.filter(
                 pk=member.pk, status=ServiceAnnouncementRecipient.Status.PENDING
-            ).update(**fields)
+            ).update(
+                status=ServiceAnnouncementRecipient.Status.SUPPRESSED,
+                reason_code=item.reason,
+                updated_at=now,
+            )
 
 
 def _store_rollup(
@@ -547,11 +706,7 @@ def _store_rollup(
     announcement.suppressed_count = summary.suppressed_count
     announcement.failed_count = summary.failed_count
     announcement.status = summary.status
-    if (
-        announcement.queued_at is not None
-        and summary.pending_count == 0
-        and announcement.completed_at is None
-    ):
+    if announcement.queued_at is not None and summary.settled and announcement.completed_at is None:
         announcement.completed_at = timezone.now()
     announcement.save(
         update_fields=(
@@ -564,4 +719,30 @@ def _store_rollup(
             *extra,
         )
     )
+    _sync_recipient_statuses(announcement)
     return summary
+
+
+def _sync_recipient_statuses(announcement: ServiceAnnouncement) -> None:
+    """Bring each recipient's coarse status in line with its delivery."""
+    rows = ServiceAnnouncementRecipient.objects.filter(
+        announcement=announcement, delivery__isnull=False
+    )
+    reported = Subquery(
+        EmailDelivery.objects.filter(pk=OuterRef("delivery_id")).values("reason_code")[:1]
+    )
+    now = timezone.now()
+    for status, states in (
+        (ServiceAnnouncementRecipient.Status.SENT, SENT_STATES),
+        (ServiceAnnouncementRecipient.Status.FAILED, FAILED_STATES),
+        (ServiceAnnouncementRecipient.Status.SUPPRESSED, (EmailDelivery.State.SUPPRESSED,)),
+        (
+            ServiceAnnouncementRecipient.Status.PENDING,
+            (EmailDelivery.State.PENDING, *QUEUED_STATES),
+        ),
+    ):
+        moved = rows.filter(delivery__state__in=states).exclude(status=status)
+        if status == ServiceAnnouncementRecipient.Status.PENDING:
+            moved.update(status=status, reason_code="", updated_at=now)
+        else:
+            moved.update(status=status, reason_code=reported, updated_at=now)

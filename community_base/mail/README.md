@@ -92,12 +92,34 @@ submission job then sends the frozen rows as one batch keyed `sa:<announcement i
 keys `sa:<announcement id>:<digest of address>`. The adapter is not consulted again, so what is
 queued is exactly what is submitted.
 
+Relay's answer to a batch is not a send. A member Relay holds is `queued`, and it counts against
+the announcement as not sent until Relay reports otherwise.
+
 Studio displays what Relay reports, never local acceptance. `summarize_announcements` counts the
-delivery projection in one query: a recipient is sent once Relay holds a message for them and
-delivered only once Relay says so. `ServiceAnnouncement.status` and its counts are a snapshot from
-the last time the package wrote the row, which is why views read the summary instead. A submission
-Relay never accepted is shown as failed with the job's error, and an audience nobody could receive
-is `suppressed`.
+delivery projection in one query: a recipient is sent once Relay reports the provider accepted
+their message (`provider_accepted`, `delivered`) and delivered only once Relay says so.
+`queued_count` recipients are held by Relay and not yet reported sent (`queued`, `leased`,
+`retryable`, `ambiguous`); `pending_count` recipients were never accepted by Relay.
+`ServiceAnnouncement.status` and its counts are a snapshot from the last time the package wrote
+the row, which is why views read the summary instead. A submission Relay never accepted is shown
+as failed with the job's error, and an audience nobody could receive is `suppressed`.
+
+The package reads the announcement back to learn what Relay did, because Relay announces no send
+by itself: it posts `delivery.accepted` both when it queues a message and when it hands it to the
+provider, and it posts nothing for a permanent failure. The submission job schedules one read a
+minute after Relay accepts the batch. A read is `check_service_announcement`, running
+`reconcile_deliveries` over Relay's message list since a little before the announcement was
+queued, and each read of an announcement Relay has not settled schedules the next, after 4, 15,
+60 and 360 minutes. One read covers the whole announcement in pages, never a request per
+recipient. A read that reaches its budget (5 pages or 20 seconds) continues from its cursor in
+the next run. The reads are durable jobs (`cb_mail.check_service_announcement`) on the site's
+jobs backend, so they need no schedule sync.
+
+`reconcile_deliveries(since)` reads `GET /api/transactional/messages?since=` in pages of 1000
+rows, each request starting from the `updated_at` of the row before it, matches
+`client_reference` to the local idempotency key and applies the same monotonic projection. It
+returns the cursor it reached and whether Relay's list ended, so a caller with a time budget can
+read on from there.
 
 The site must publish the announcement purpose as a transactional template in its Relay catalog
 before the flow is enabled; the package creates no template.
@@ -116,13 +138,12 @@ Mount `community_base.mail.urls` at the site root. It owns the exact recipient-l
 `POST /internal/mail/callback`. Relay callbacks use HMAC-SHA256 over
 `<X-Relay-Timestamp>.<raw body>` with `RELAY_WEBHOOK_SECRET`, accept at most five minutes of clock
 skew, deduplicate `event_id`, and monotonically project delivery state. Bodies and signatures are
-never logged.
+never logged. A `delivery.accepted` callback projects as `queued`: Relay posts it when it queues a
+message and again when it hands the message to the provider, and the payload does not say which.
 
-`reconcile_deliveries(since)` reads `GET /api/transactional/messages?since=`, matches
-`client_reference` to the local idempotency key and applies the same projection. The Relay client
-also provides draft upsert, catalog/version listing, publish, preview and allowlisted test-send
-operations. Mount `community_base.mail.studio_urls` under `/studio/` for delivery and template
-operations.
+The Relay client also provides draft upsert, catalog/version listing, publish, preview and
+allowlisted test-send operations. Mount `community_base.mail.studio_urls` under `/studio/` for
+delivery and template operations.
 
 The catalog, versioned send, callback and reconciliation endpoints are package-pinned contracts for
 Relay issues R1.3 and R1.4. FakeRelay proves them locally; real conformance is not claimed until

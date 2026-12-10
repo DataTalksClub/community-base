@@ -127,7 +127,7 @@ class ServiceAnnouncement(models.Model):
     The audience is frozen when the announcement is queued and submitted to Relay
     as one batch. `status` and the counts are a snapshot from the last time the
     package wrote the row; `announcements.summarize_announcements` returns what
-    Relay has reported since, which is what Studio displays.
+    the delivery projection holds now, which is what Studio displays.
     """
 
     class Status(models.TextChoices):
@@ -196,7 +196,9 @@ class ServiceAnnouncementRecipient(models.Model):
     The row is the dedupe record and carries the consent decision made when the
     announcement was queued. `delivery` is the projection of the message Relay
     holds for this member, and its `state` is what Studio shows; `status` is a
-    coarse snapshot from the last time the package wrote the row.
+    coarse snapshot, brought in line with the delivery each time the package
+    stores the announcement. A member Relay holds is `pending` here until Relay
+    reports the send.
     """
 
     class Status(models.TextChoices):

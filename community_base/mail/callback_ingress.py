@@ -21,8 +21,12 @@ from community_base.mail.models import EmailDelivery
 from community_base.mail.signals import relay_callback_processed
 
 MAX_CALLBACK_BODY_BYTES = 32_768
+# Relay posts `delivery.accepted` when it queues a message and again when it
+# hands it to the provider, and the payload does not say which. It proves
+# Relay holds the message and nothing more, so it projects as queued. Only
+# reconciliation reports a send, because no event announces that alone.
 EVENT_STATES = {
-    "delivery.accepted": EmailDelivery.State.PROVIDER_ACCEPTED,
+    "delivery.accepted": EmailDelivery.State.QUEUED,
     "delivery.delivered": EmailDelivery.State.DELIVERED,
     "delivery.complained": EmailDelivery.State.COMPLAINED,
     "delivery.suppressed": EmailDelivery.State.SUPPRESSED,

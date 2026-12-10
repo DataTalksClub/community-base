@@ -40,6 +40,9 @@ BATCH_SEND_PATH = "/api/transient-recipient-lists/transactional-send"
 # client default sizes a single send; a cohort-sized audience needs longer, and
 # Relay's own web workers are killed at 60 seconds, so nothing is gained beyond.
 BATCH_TIMEOUT_SECONDS = 60
+# Relay answers the message list oldest first, caps one answer at this many
+# rows and offers no cursor. `since` is the `updated_at` of the last row read.
+MESSAGES_PAGE_LIMIT = 1000
 MESSAGE_STATUSES = frozenset(
     {
         "queued",
@@ -263,6 +266,12 @@ class RelayMailClient(RelayClientBase):
         )
 
     def messages_since(self, since: datetime) -> tuple[RelayMessage, ...]:
+        """One page of what Relay holds: messages updated at or after `since`.
+
+        `status` is Relay's own account of a message. `queued` and `retrying`
+        mean Relay holds it and the provider has not accepted it; only `sent`
+        and `delivered` do. The Bearer key scopes the answer to this site.
+        """
         if not isinstance(since, datetime) or since.tzinfo is None:
             raise ValueError("since must be a timezone-aware datetime")
         document = self._request(
