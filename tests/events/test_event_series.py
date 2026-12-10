@@ -217,6 +217,11 @@ def test_attach_and_detach_event_manages_positions_and_auto_enrolls():
     second = make_event(title="Second session")
 
     attached_first = attach_event_to_series(first, series)
+    # Legacy data can have a linked session with no position. PostgreSQL
+    # sorts nulls first in descending order, so it must not set the next slot.
+    Event.objects.filter(pk=make_event(title="Legacy unpositioned session").pk).update(
+        event_series=series
+    )
     attached_second = attach_event_to_series(second, series)
     # Re-attaching is idempotent.
     assert attach_event_to_series(first, series).series_position == 1

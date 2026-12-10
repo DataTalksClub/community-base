@@ -181,6 +181,9 @@ def test_reconciliation_seats_signup_invisible_to_occurrence_transaction(operati
 def test_publish_commits_during_standing_signup_on_postgresql(monkeypatch):
     if connection.vendor != "postgresql":
         pytest.skip("requires PostgreSQL row locks and read-committed snapshots")
+    # The production queue submits out of process. Keep the durable intent,
+    # then run it after the concurrent signup commits.
+    monkeypatch.setattr("community_base.jobs.dispatch._best_effort_submit", lambda _: True)
     member = user()
     collection = series()
     occurrence = session(collection, 1, status="draft")
@@ -218,9 +221,10 @@ def test_publish_commits_during_standing_signup_on_postgresql(monkeypatch):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_publish_does_not_seat_a_concurrently_cancelled_subscription_on_postgresql():
+def test_publish_does_not_seat_a_concurrently_cancelled_subscription_on_postgresql(monkeypatch):
     if connection.vendor != "postgresql":
         pytest.skip("requires PostgreSQL row locks and read-committed snapshots")
+    monkeypatch.setattr("community_base.jobs.dispatch._best_effort_submit", lambda _: True)
     member = user()
     collection = series()
     occurrence = session(collection, 1, status="draft")

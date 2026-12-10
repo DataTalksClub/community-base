@@ -267,7 +267,8 @@ def attach_event_to_series(event, series, *, position=None):
     newly_attached = event.event_series_id != series.pk
     if position is None:
         last_position = (
-            series.events.order_by("-series_position")
+            series.events.filter(series_position__isnull=False)
+            .order_by("-series_position")
             .values_list("series_position", flat=True)
             .first()
             or 0
