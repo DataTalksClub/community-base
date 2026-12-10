@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import time
 
 from django.conf import settings as django_settings
+from django.core.cache import cache
 from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
@@ -46,6 +48,91 @@ from community_base.device_login.models import DeviceGrant, DeviceGrantStatus
 from community_base.kernel.conf import get
 
 ATTEMPT_BUDGET = 5
+
+#: A poll that found its grant pending marks it in the cache for this long; the
+#: polls inside the window answer ``authorization_pending`` without the database.
+PENDING_TTL_SECONDS = 30
+#: Written over the pending flag when the grant is approved or denied, so a poll
+#: that read the grant as pending just before the decision cannot mark it again.
+_DECIDED = "decided"
+
+
+def _pending_key(device_code_hash: str) -> str:
+    return f"device-pending:{device_code_hash}"
+
+
+def _last_poll_key(device_code_hash: str) -> str:
+    return f"device-pending:{device_code_hash}:last"
+
+
+def _cached_pending_poll(device_code_hash: str, interval: int) -> JsonResponse | None:
+    """Answer a poll for a grant known to be pending, with no database statement.
+
+    ``None`` means "ask the database": no flag, a decided grant, a flag past
+    the grant's expiry, or any cache error.  A pending CLI polls every
+    ``interval`` seconds for minutes; before, each poll read the grant and
+    saved ``last_poll_at`` on the primary.
+    """
+
+    pending_key, last_key = _pending_key(device_code_hash), _last_poll_key(device_code_hash)
+    try:
+        found = cache.get_many([pending_key, last_key])
+    except Exception:
+        return None
+    expires_at = found.get(pending_key)
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        return None
+    now = time.time()
+    if now >= expires_at:
+        return None
+    try:
+        cache.set(last_key, now, PENDING_TTL_SECONDS + interval)
+    except Exception:
+        return None
+    last = found.get(last_key)
+    if isinstance(last, (int, float)) and now - last < max(interval - 1, 0):
+        return _json_error("slow_down", "Polling too fast. Slow down.")
+    return _json_error("authorization_pending", "Waiting for browser approval.")
+
+
+def _remember_pending(grant: DeviceGrant, now) -> None:
+    """Mark ``grant`` pending for the next polls (never over a decision)."""
+
+    try:
+        cache.add(
+            _pending_key(grant.device_code_hash),
+            grant.expires_at.timestamp(),
+            PENDING_TTL_SECONDS,
+        )
+        cache.set(
+            _last_poll_key(grant.device_code_hash),
+            now.timestamp(),
+            PENDING_TTL_SECONDS + int(get("DEVICE_LOGIN_POLL_INTERVAL")),
+        )
+    except Exception:
+        pass
+
+
+def _forget_pending_on_commit(grant: DeviceGrant) -> None:
+    """From the decision on, every poll reads the grant from the database.
+
+    The decided mark goes in at once and again when the transaction commits.
+    A poll between the two reads the uncommitted grant as pending, answers
+    ``authorization_pending`` (true until the commit) and cannot flag it again,
+    because ``_remember_pending`` never overwrites a mark.  On a cache outage
+    the flag lapses on its own within ``PENDING_TTL_SECONDS``.
+    """
+
+    device_code_hash = grant.device_code_hash
+
+    def forget() -> None:
+        try:
+            cache.set(_pending_key(device_code_hash), _DECIDED, PENDING_TTL_SECONDS)
+        except Exception:
+            pass
+
+    forget()
+    transaction.on_commit(forget)
 
 
 def _json_error(code: str, message: str, *, status: int = 400, headers=None) -> JsonResponse:
@@ -174,12 +261,16 @@ def device_token(request):
     device_code = (payload.get("device_code") or "").strip()
     if not device_code:
         return _json_error("invalid_request", "A device_code is required.")
-    grant = DeviceGrant.objects.filter(device_code_hash=sha256_hex(device_code)).first()
+    device_code_hash = sha256_hex(device_code)
+    interval = int(get("DEVICE_LOGIN_POLL_INTERVAL"))
+    cached = _cached_pending_poll(device_code_hash, interval)
+    if cached is not None:
+        return cached
+    grant = DeviceGrant.objects.filter(device_code_hash=device_code_hash).first()
     if grant is None:
         return _json_error("expired_token", "The code expired. Run login again.")
     if grant.is_expired:
         return _expired(grant)
-    interval = int(get("DEVICE_LOGIN_POLL_INTERVAL"))
     now = timezone.now()
     if grant.last_poll_at and (now - grant.last_poll_at).total_seconds() < max(interval - 1, 0):
         grant.last_poll_at = now
@@ -191,6 +282,7 @@ def device_token(request):
         _consume(grant)
         return _json_error("access_denied", "The login was denied in the browser.")
     if grant.status != DeviceGrantStatus.APPROVED:
+        _remember_pending(grant, now)
         return _json_error("authorization_pending", "Waiting for browser approval.")
     with transaction.atomic():
         locked = DeviceGrant.objects.select_for_update().filter(pk=grant.pk).first()
@@ -231,6 +323,7 @@ def _spend_attempt(grant: DeviceGrant) -> bool:
     grant.attempts += 1
     if grant.attempts > ATTEMPT_BUDGET:
         _consume(grant)
+        _forget_pending_on_commit(grant)
         return False
     grant.save(update_fields=["attempts"])
     return True
@@ -295,6 +388,7 @@ def device_approve(request):
     grant.approved_by = request.user if approve else None
     grant.decided_at = timezone.now()
     grant.save(update_fields=["status", "approved_by", "decided_at"])
+    _forget_pending_on_commit(grant)
     return JsonResponse({"status": "approved" if approve else "denied", "label": grant.label})
 
 
@@ -332,6 +426,7 @@ def device_page(request):
             grant.approved_by = request.user if approve else None
             grant.decided_at = timezone.now()
             grant.save(update_fields=["status", "approved_by", "decided_at"])
+            _forget_pending_on_commit(grant)
             context["result"] = "approved" if approve else "denied"
             return render(request, "community_base/device_login/device.html", context)
         context["facts"] = _facts(grant, request)

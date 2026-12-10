@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Device login: a pending poll answers from the cache (website intake
+  `14588913`). The first poll that finds its grant pending flags it in the
+  default cache (`device-pending:<device code hash>`) for 30 seconds; the polls
+  inside that window answer `authorization_pending` (or `slow_down`, from the
+  cached poll time) with no database statement. Before, every poll read the
+  grant and saved `last_poll_at` on the primary. Approving or denying marks the
+  flag decided at once and again on commit, so the next poll reads the grant
+  from the database; a cache outage takes the database path. Also released as
+  0.5.48.1 from v0.5.48.
+
 ## 0.5.50
 
 - Invite eligible course registrants who could not get a standing series seat
