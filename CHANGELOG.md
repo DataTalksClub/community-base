@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.55
+
+- Add `community_base.curriculum.md_links` (`rewrite_md_links`,
+  `rewrite_workshop_md_links`, `rewrite_cross_workshop_md_links`) extracted from
+  AI Shipping Labs so both sites share one relative markdown link rewriter for
+  course lessons, module overviews, and workshops.
+
 ## 0.5.54
 
 - Schedule targeted homework, project submission, and peer-review reminders,
