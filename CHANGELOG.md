@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.51
 
 - Device login: a pending poll answers from the cache (website intake
   `14588913`). The first poll that finds its grant pending flags it in the
