@@ -302,7 +302,7 @@ wheels = [
 
 [[package]]
 name = "community-base"
-version = "0.5.55"
+version = "0.5.56"
 source = { editable = "." }
 dependencies = [
     { name = "apispec" },

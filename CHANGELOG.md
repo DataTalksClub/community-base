@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.56
+
+- Add shared public course and event catalog feeds, a guide view, and llms.txt discovery.
+
 ## 0.5.55
 
 - Add `community_base.curriculum.md_links` (`rewrite_md_links`,

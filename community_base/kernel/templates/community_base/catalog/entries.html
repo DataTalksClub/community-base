@@ -1,0 +1,17 @@
+{% for item in items %}
+  <section>
+    <h3><a href="{{ item.url }}">{{ item.name }}</a></h3>
+    {% if item.description %}<p>{{ item.description|truncatewords:45 }}</p>{% endif %}
+    <ul>
+      <li><strong>Status</strong> {{ item.status_label }}</li>
+      {% if item.format %}<li><strong>Format</strong> {{ item.format }}</li>{% endif %}
+      {% if item.starts_at %}
+        <li>Starts <time datetime="{% firstof item.starts_at|date:'c' item.starts_at %}">{% firstof item.starts_at|date:schedule_format item.starts_at %}</time>{% if item.ends_at %}, ends <time datetime="{% firstof item.ends_at|date:'c' item.ends_at %}">{% firstof item.ends_at|date:schedule_format item.ends_at %}</time>{% endif %}</li>
+      {% endif %}
+      {% if item.price %}<li>{% if item.price.amount == 0 %}Free{% else %}{{ item.price.amount }} {{ item.price.currency }}{% if item.price.interval %} per {{ item.price.interval }}{% endif %}{% endif %}</li>{% endif %}
+    </ul>
+    {% if item.registration_url and item.registration_url != item.url %}<p><a href="{{ item.registration_url }}">Registration details</a></p>{% endif %}
+  </section>
+{% empty %}
+  <p>{{ empty_message }}</p>
+{% endfor %}
