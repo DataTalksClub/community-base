@@ -208,3 +208,48 @@ def test_job_payload_contains_only_the_delivery_identifier():
 
     assert delivery.job.payload == {"delivery_id": str(delivery.id)}
     assert "person@example.com" not in str(delivery.job.payload)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_calendar_alternative_is_stored_and_reaches_the_memory_outbox():
+    calendar = {
+        "content": "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n",
+        "method": "request",
+    }
+    with transaction.atomic():
+        delivery = send(
+            "welcome",
+            "person@example.com",
+            {"name": "Person"},
+            "welcome:calendar",
+            extra={"calendar_alternative": calendar},
+        )
+
+    assert delivery.transport_options == {
+        "calendar_alternative": {
+            "content": calendar["content"],
+            "method": "REQUEST",
+            "name": "event.ics",
+        }
+    }
+    assert len(outbox) == 1
+    assert dict(outbox[0].calendar) == delivery.transport_options["calendar_alternative"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_calendar_alternative_rejects_bad_shapes():
+    bad = [
+        "BEGIN:VCALENDAR",
+        {"content": "  ", "method": "REQUEST"},
+        {"content": "BEGIN:VCALENDAR", "method": "PUBLISH"},
+        {"content": "BEGIN:VCALENDAR", "method": "REQUEST", "name": "  "},
+    ]
+    for index, calendar in enumerate(bad):
+        with transaction.atomic(), pytest.raises(MailError, match="calendar_alternative"):
+            send(
+                "welcome",
+                "person@example.com",
+                {},
+                f"welcome:bad-calendar-{index}",
+                extra={"calendar_alternative": calendar},
+            )

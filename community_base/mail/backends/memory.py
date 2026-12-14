@@ -16,6 +16,7 @@ class MemoryMessage:
     recipient_email: str
     context: Mapping[str, Any]
     sender_id: str
+    calendar: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +33,7 @@ outbox: list[MemoryMessage | MemoryBatch] = []
 
 
 def deliver(delivery, context: Mapping[str, Any]) -> None:
+    options = getattr(delivery, "transport_options", None) or {}
     outbox.append(
         MemoryMessage(
             delivery_id=delivery.id,
@@ -39,6 +41,9 @@ def deliver(delivery, context: Mapping[str, Any]) -> None:
             recipient_email=delivery.recipient_email,
             context=MappingProxyType(dict(context)),
             sender_id=delivery.sender_id,
+            calendar=MappingProxyType(dict(options["calendar_alternative"]))
+            if options.get("calendar_alternative")
+            else None,
         )
     )
 

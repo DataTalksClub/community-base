@@ -110,3 +110,24 @@ def test_multiple_reply_to_addresses_fail_safely_before_any_http_request():
     assert transport.calls == []
     assert not caught.value.retryable
     assert not caught.value.ambiguous
+
+
+def test_calendar_alternative_reaches_the_native_relay_wire():
+    calendar = {
+        "content": "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n",
+        "method": "REQUEST",
+        "name": "event.ics",
+    }
+    client, transport = relay_client()
+    client.send(delivery({"calendar_alternative": calendar}))
+
+    assert len(transport.calls) == 1
+    assert transport.calls[0][2]["json"]["calendar_alternative"] == calendar
+
+
+def test_absent_calendar_alternative_sends_no_calendar_key():
+    client, transport = relay_client()
+    client.send(delivery({"reply_to": ["reply@example.invalid"]}))
+
+    assert len(transport.calls) == 1
+    assert "calendar_alternative" not in transport.calls[0][2]["json"]

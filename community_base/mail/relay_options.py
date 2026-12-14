@@ -19,4 +19,11 @@ def recipient_options(options):
         values = options.get(name)
         if values:
             result[name] = list(values)
+    calendar = options.get("calendar_alternative")
+    if calendar:
+        result["calendar_alternative"] = {
+            "content": calendar["content"],
+            "method": calendar["method"],
+            "name": calendar.get("name", "event.ics"),
+        }
     return result

@@ -149,7 +149,7 @@ def _transport_options(extra: Mapping[str, Any] | None) -> dict[str, Any]:
         return {}
     if not isinstance(extra, Mapping):
         raise MailError("mail extra must be an object")
-    unknown = set(extra) - {"cc", "bcc", "reply_to", "configuration_set"}
+    unknown = set(extra) - {"cc", "bcc", "reply_to", "configuration_set", "calendar_alternative"}
     if unknown:
         raise MailError("unsupported mail extra option")
     result = {}
@@ -172,7 +172,31 @@ def _transport_options(extra: Mapping[str, Any] | None) -> dict[str, Any]:
         if not isinstance(configuration_set, str) or not configuration_set.strip():
             raise MailError("mail configuration_set must be a name")
         result["configuration_set"] = configuration_set.strip()
+    calendar = extra.get("calendar_alternative")
+    if calendar is not None:
+        result["calendar_alternative"] = _calendar_alternative(calendar)
     return result
+
+
+#: Relay renders ``calendar_alternative`` as the iTIP MIME part (``text/calendar``
+#: with ``method=REQUEST`` or ``CANCEL``): the native calendar invitation the
+#: event confirmation carries beside its template body (AISL parity).
+_CALENDAR_METHODS = frozenset({"REQUEST", "CANCEL"})
+
+
+def _calendar_alternative(calendar: Any) -> dict[str, str]:
+    if not isinstance(calendar, Mapping):
+        raise MailError("mail calendar_alternative must be an object")
+    content = calendar.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise MailError("mail calendar_alternative needs ICS content")
+    method = calendar.get("method")
+    if not isinstance(method, str) or method.upper() not in _CALENDAR_METHODS:
+        raise MailError("mail calendar_alternative method must be REQUEST or CANCEL")
+    name = calendar.get("name", "event.ics")
+    if not isinstance(name, str) or not name.strip():
+        raise MailError("mail calendar_alternative needs a file name")
+    return {"content": content, "method": method.upper(), "name": name.strip()}
 
 
 def _related_reference(related) -> tuple[str, str]:
