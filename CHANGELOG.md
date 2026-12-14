@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.58
+
+- Add `calendar_alternative` to durable mail transport options: `community_base.mail.send`
+  accepts `extra={"calendar_alternative": {"content", "method", "name"}}`, the Relay backend
+  forwards it as the native iTIP MIME part, and the memory backend captures it (event
+  registration confirmations carry the ICS calendar invite beside the template body).
+
 ## 0.5.57
 
 - Add `community_base.coursework.certificate_share`: one builder for every course certificate's
