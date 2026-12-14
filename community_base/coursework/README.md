@@ -629,3 +629,16 @@ Donor inventory, PostgreSQL development-copy rehearsal, identity and reverse-cop
 consumer cutover and deployed UI parity remain separate adoption checks. An immutable package
 release and site pin bump require separate coordination after the guard release; this change
 does not allocate a version or tag.
+
+## Sharing a certificate
+
+`certificate_share.certificate_share(page_url=..., course_title=..., organization_name=...)`
+returns a `CertificateShare` with every share link and snippet a learner needs when the
+certificate arrives: LinkedIn "Add to profile" (prefilled certification) and post, X post, an
+HTML embed for the learner's own page, a GitHub README Markdown badge and a personal-page Markdown
+link. Every link points at the certificate's public page. The builder is pure, so each site maps
+its own certificate record into it and keeps its per-course certificate design. The default
+markup is `community_base/coursework/_certificate_share_panel.html`; the package's public page is
+`coursework_certificate_public` (`certificates/<uuid>/`), and set
+`CERTIFICATE_ORGANIZATION_NAME` (and optionally `CERTIFICATE_ORGANIZATION_LINKEDIN_ID`) for the
+issuer.

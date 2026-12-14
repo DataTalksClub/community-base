@@ -130,6 +130,7 @@ PUBLIC_TEMPLATES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ("content", "title"),
     ),
     ("community_base.coursework", "coursework/certificate.html", ("content", "title")),
+    ("community_base.coursework", "coursework/certificate_public.html", ("content", "title")),
     ("community_base.coursework", "coursework/eval.html", ("content", "title")),
     ("community_base.coursework", "coursework/eval_submit.html", ("content", "title")),
     ("community_base.coursework", "coursework/homework.html", ("content", "title")),

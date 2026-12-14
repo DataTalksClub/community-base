@@ -68,4 +68,9 @@ urlpatterns = [
         views.certificate_view,
         name="coursework_certificate",
     ),
+    path(
+        "certificates/<uuid:certificate_id>/",
+        views.certificate_public_view,
+        name="coursework_certificate_public",
+    ),
 ]

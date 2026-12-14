@@ -1,0 +1,51 @@
+{% comment %}
+  Share panel for a course certificate (community_base.coursework.certificate_share).
+  Context: ``share`` (a CertificateShare).  One primary action (add the certificate to the
+  LinkedIn profile), then quiet secondary links and three copyable snippets.  Works without
+  JavaScript: the snippets are plain read-only text areas; the script only adds Copy buttons.
+{% endcomment %}
+<section class="cb-certificate-share" aria-labelledby="cb-certificate-share-title" data-certificate-share>
+  <h2 id="cb-certificate-share-title" class="cb-section-title">Share your certificate</h2>
+  <p class="cb-card-meta">Every link opens this page, so people see the course and can join it too.</p>
+  <p class="cb-certificate-share-actions">
+    <a class="cb-button cb-button-primary" href="{{ share.linkedin_add_url }}" target="_blank" rel="noopener" data-share="linkedin-add">Add to LinkedIn profile</a>
+    <a class="cb-button" href="{{ share.linkedin_share_url }}" target="_blank" rel="noopener" data-share="linkedin-post">Post on LinkedIn</a>
+    <a class="cb-button" href="{{ share.x_share_url }}" target="_blank" rel="noopener" data-share="x-post">Post on X</a>
+  </p>
+  <div class="cb-certificate-share-snippets">
+    <div class="cb-certificate-share-snippet">
+      <label for="cb-share-link">Link to this certificate</label>
+      <input id="cb-share-link" type="text" readonly value="{{ share.page_url }}" data-copy-source>
+    </div>
+    <div class="cb-certificate-share-snippet">
+      <label for="cb-share-readme">GitHub profile README (Markdown)</label>
+      <textarea id="cb-share-readme" rows="2" readonly data-copy-source>{{ share.readme_markdown }}</textarea>
+    </div>
+    <div class="cb-certificate-share-snippet">
+      <label for="cb-share-embed">Embed on your site or blog (HTML)</label>
+      <textarea id="cb-share-embed" rows="3" readonly data-copy-source>{{ share.embed_html }}</textarea>
+    </div>
+    <div class="cb-certificate-share-snippet">
+      <label for="cb-share-personal">Personal page or portfolio (Markdown)</label>
+      <textarea id="cb-share-personal" rows="1" readonly data-copy-source>{{ share.personal_markdown }}</textarea>
+    </div>
+  </div>
+</section>
+<script>
+  (function () {
+    document.querySelectorAll("[data-certificate-share] [data-copy-source]").forEach(function (field) {
+      if (!navigator.clipboard) { return; }
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "cb-button cb-button-small";
+      button.textContent = "Copy";
+      button.addEventListener("click", function () {
+        navigator.clipboard.writeText(field.value).then(function () {
+          button.textContent = "Copied";
+          setTimeout(function () { button.textContent = "Copy"; }, 2000);
+        });
+      });
+      field.insertAdjacentElement("afterend", button);
+    });
+  })();
+</script>

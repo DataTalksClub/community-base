@@ -15,6 +15,7 @@
       </a>
     </p>
     {% if certificate %}<p class="cb-card-meta">Issued {{ certificate.issued_at }}</p>{% endif %}
+    {% if share %}{% include "community_base/coursework/_certificate_share_panel.html" %}{% endif %}
   {% else %}
     <aside class="cb-alert" role="note"><p>No certificate is available for this course yet.</p></aside>
   {% endif %}

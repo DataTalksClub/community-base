@@ -304,3 +304,33 @@ def test_certificate_page_prefers_certificate_row_and_falls_back_to_legacy_url(c
     assert legacy.context["certificate"] is None
     assert legacy.context["certificate_url"] == "https://example.com/certs/legacy.pdf"
     assert Certificate.objects.count() == 1
+
+
+def test_certificate_public_page_shows_share_panel_only_to_the_recipient(client, settings):
+    settings.COMMUNITY_BASE = {
+        **getattr(settings, "COMMUNITY_BASE", {}),
+        "CERTIFICATE_ORGANIZATION_NAME": "Example Club",
+    }
+    cohort = coursework_cohort()
+    owner, enrollment = enrollment_for(cohort, email="cert-public@example.com")
+    enrollment.certificate_name = "Ada Lovelace"
+    enrollment.save()
+    certificate, _issued = issue_certificate(enrollment, url="https://example.com/certs/a.pdf")
+    url = reverse("coursework_certificate_public", args=[certificate.pk])
+
+    visitor = client.get(url)
+    assert visitor.status_code == 200
+    assert "Ada Lovelace completed" in visitor.content.decode()
+    assert "Share your certificate" not in visitor.content.decode()
+
+    client.force_login(owner)
+    response = client.get(url)
+    body = response.content.decode()
+    assert "Share your certificate" in body
+    share = response.context["share"]
+    assert share.page_url.endswith(f"/courses/certificates/{certificate.pk}/")
+    assert "organizationName=Example+Club" in share.linkedin_add_url
+    assert f"certId={certificate.pk}" in share.linkedin_add_url
+
+    own = client.get(reverse("coursework_certificate", args=["cw-course", "cw"]))
+    assert own.context["share"].page_url == share.page_url

@@ -21,6 +21,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.http import HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from community_base.coursework import (
@@ -32,6 +33,7 @@ from community_base.coursework import (
     votes,
 )
 from community_base.coursework import review as peer_reviews
+from community_base.coursework.certificate_share import certificate_share
 from community_base.coursework.models import (
     Homework,
     LeaderboardComplaint,
@@ -42,8 +44,9 @@ from community_base.coursework.models import (
     ProjectSubmission,
 )
 from community_base.coursework.project_form_fields import CLOSED_MESSAGE
-from community_base.curriculum.models import Cohort, Enrollment
+from community_base.curriculum.models import Certificate, Cohort, Enrollment
 from community_base.curriculum.services import ensure_enrollment
+from community_base.kernel import conf
 
 CRITERIA_ANSWER_PREFIX = "criteria_"
 PROJECT_OUTCOME_MESSAGES = {
@@ -501,5 +504,48 @@ def certificate_view(request, course_slug: str, cohort_identifier: str):
             "enrollment": enrollment,
             "certificate": certificate,
             "certificate_url": certificate_url,
+            "share": _certificate_share(request, certificate) if certificate else None,
+        },
+    )
+
+
+def _certificate_share(request, certificate: Certificate):
+    course = certificate.enrollment.cohort.course
+    page_url = request.build_absolute_uri(
+        reverse("coursework_certificate_public", args=[certificate.pk])
+    )
+    return certificate_share(
+        page_url=page_url,
+        course_title=course.title,
+        organization_name=conf.get("CERTIFICATE_ORGANIZATION_NAME") or course.title,
+        organization_linkedin_id=conf.get("CERTIFICATE_ORGANIZATION_LINKEDIN_ID"),
+        issued_at=certificate.issued_at,
+        certificate_id=str(certificate.pk),
+    )
+
+
+def certificate_public_view(request, certificate_id):
+    """A certificate's public page: what every share link opens.
+
+    Anyone can see the recipient's certificate name, the course and the issue date; only the
+    recipient sees the share panel.
+    """
+
+    certificate = get_object_or_404(
+        Certificate.objects.select_related("enrollment__cohort__course", "enrollment__user"),
+        pk=certificate_id,
+    )
+    enrollment = certificate.enrollment
+    is_owner = request.user.is_authenticated and request.user.pk == enrollment.user_id
+    return render(
+        request,
+        "coursework/certificate_public.html",
+        {
+            **_page_context(enrollment.cohort),
+            "enrollment": enrollment,
+            "certificate": certificate,
+            "recipient_name": enrollment.certificate_name or enrollment.display_name,
+            "share": _certificate_share(request, certificate),
+            "is_owner": is_owner,
         },
     )

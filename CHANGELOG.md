@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.57
+
+- Add `community_base.coursework.certificate_share`: one builder for every course certificate's
+  share links and snippets (LinkedIn "Add to profile" and post, X post, an HTML embed for the
+  learner's own page, a GitHub README Markdown badge and a personal-page Markdown link), plus the
+  default share panel `community_base/coursework/_certificate_share_panel.html`.
+- Add the public certificate page `coursework_certificate_public` (`certificates/<uuid>/`); the
+  recipient sees the share panel there and on `coursework_certificate`. New settings
+  `CERTIFICATE_ORGANIZATION_NAME` and `CERTIFICATE_ORGANIZATION_LINKEDIN_ID`.
+
 ## 0.5.56
 
 - Add shared public course and event catalog feeds, a guide view, and llms.txt discovery.

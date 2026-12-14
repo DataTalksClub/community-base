@@ -1,0 +1,14 @@
+{% extends "community_base/public/base.html" %}
+{% block title %}{{ recipient_name }}: {{ course.title }} certificate{% endblock %}
+{% block content %}
+<main class="cb-page cb-certificate">
+  <header class="cb-page-header">
+    <h1 class="cb-page-title">{% if recipient_name %}{{ recipient_name }} completed {{ course.title }}{% else %}{{ course.title }} certificate{% endif %}</h1>
+    <p class="cb-card-meta">Issued {{ certificate.issued_at|date:"j F Y" }} · Certificate ID <code>{{ certificate.pk }}</code></p>
+  </header>
+  {% if certificate.url %}
+    <p><a class="cb-button{% if not is_owner %} cb-button-primary{% endif %}" href="{{ certificate.url }}">View the certificate</a></p>
+  {% endif %}
+  {% if is_owner %}{% include "community_base/coursework/_certificate_share_panel.html" %}{% endif %}
+</main>
+{% endblock %}
