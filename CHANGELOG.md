@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.62
+
+- Preserve the Relay client contract for delivery objects without sequence metadata.
+
 ## 0.5.61
 
 - Add enrollment-relative email sequences with durable per-step delivery, verification and opt-out checks (AISL #2175).

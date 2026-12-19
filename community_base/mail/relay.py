@@ -164,7 +164,7 @@ class RelayMailClient(RelayClientBase):
         }
         if delivery.category:
             payload["category"] = delivery.category
-        if delivery.related_object_type == SequenceStep._meta.label_lower:
+        if getattr(delivery, "related_object_type", "") == SequenceStep._meta.label_lower:
             payload.update(_sequence_options(delivery.category, payload["context"]))
         if delivery.sender_id:
             # Relay's existing API calls the approved sender identifier `from_email`.
