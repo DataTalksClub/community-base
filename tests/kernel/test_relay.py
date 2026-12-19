@@ -258,3 +258,42 @@ def test_request_keeps_the_keyword_set_a_site_wrapper_forwards():
         "error_response",
     ]
     assert all(kind is inspect.Parameter.KEYWORD_ONLY for kind in kinds.values())
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 409, 422, 429, 502, 503])
+@pytest.mark.parametrize("body", [ValueError("<html>blocked</html>"), "Forbidden", ["x"]])
+def test_an_error_answer_that_is_not_a_json_object_is_retryable(status, body):
+    for client_cls, error_cls, call in (
+        (RelayClient, RelayError, lambda client: client.health()),
+        (RelayMailClient, RelayMailError, lambda client: client.send(_mail_delivery())),
+    ):
+        transport = FakeRelay()
+        transport.next_response = FakeResponse(status, body)
+        with pytest.raises(error_cls) as raised:
+            call(client_cls(BASE_URL, API_KEY, transport=transport))
+        assert raised.value.code == "relay_http_error"
+        assert raised.value.status == status
+        assert raised.value.retryable is True
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 409, 422])
+def test_a_json_error_answer_from_relay_is_not_retryable(status):
+    for client_cls, error_cls, call in (
+        (RelayClient, RelayError, lambda client: client.health()),
+        (RelayMailClient, RelayMailError, lambda client: client.send(_mail_delivery())),
+    ):
+        transport = FakeRelay()
+        transport.next_response = FakeResponse(status, {"error": {"code": "validation_error"}})
+        with pytest.raises(error_cls) as raised:
+            call(client_cls(BASE_URL, API_KEY, transport=transport))
+        assert raised.value.code == "relay_http_error"
+        assert raised.value.retryable is False
+
+
+def test_a_success_status_without_relays_json_is_retryable():
+    transport = FakeRelay()
+    transport.next_response = FakeResponse(202, ValueError("<html>challenge</html>"))
+    with pytest.raises(RelayMailError) as raised:
+        RelayMailClient(BASE_URL, API_KEY, transport=transport).send(_mail_delivery())
+    assert raised.value.code == "malformed_relay_response"
+    assert raised.value.retryable is True

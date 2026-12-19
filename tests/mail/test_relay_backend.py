@@ -241,3 +241,222 @@ def test_recorder_preview_failure_happens_before_send(relay_settings, settings):
     delivery.refresh_from_db()
     assert delivery.state == EmailDelivery.State.RETRYABLE
     assert transport.messages == {}
+
+
+EDGE_BLOCK_PAGE = ValueError("<html><body>403 ERROR. Request blocked.</body></html>")
+
+
+def _send_through(transport, key):
+    client = RelayMailClient("https://relay.example.com", "relay-test-key", transport=transport)
+    with patch("community_base.mail.backends.relay.configured_client", return_value=client):
+        with transaction.atomic():
+            delivery = send("welcome", "person@example.com", {}, key)
+    delivery.refresh_from_db()
+    delivery.job.refresh_from_db()
+    return delivery, client
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("label", "response"),
+    [
+        # What stands in front of Relay answered, not Relay.
+        ("edge-403-page", FakeResponse(403, EDGE_BLOCK_PAGE)),
+        ("edge-403-text", FakeResponse(403, "Forbidden")),
+        ("edge-400-page", FakeResponse(400, EDGE_BLOCK_PAGE)),
+        ("edge-202-challenge", FakeResponse(202, EDGE_BLOCK_PAGE)),
+        ("rate-limit-json", FakeResponse(429, {"error": {"code": "rate_limited"}})),
+        ("rate-limit-page", FakeResponse(429, EDGE_BLOCK_PAGE)),
+        ("relay-500", FakeResponse(500, {"error": {"code": "server_error"}})),
+        ("gateway-502-page", FakeResponse(502, EDGE_BLOCK_PAGE)),
+        ("gateway-503-page", FakeResponse(503, EDGE_BLOCK_PAGE)),
+        ("connection", requests.ConnectionError("refused")),
+    ],
+)
+def test_an_answer_that_is_not_relays_refusal_is_retried(relay_settings, label, response):
+    transport = FakeRelay()
+    transport.next_response = response
+
+    delivery, _client = _send_through(transport, f"welcome:{label}")
+
+    assert delivery.state == EmailDelivery.State.RETRYABLE
+    assert delivery.job.status == JobIntent.Status.FAILED
+    assert delivery.job.last_error == "relay_mail_unavailable"
+    assert delivery.job.available_at > delivery.job.created_at
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("label", "status", "document"),
+    [
+        ("validation", 400, {"error": {"code": "validation_error", "fields": {"email": "x"}}}),
+        ("forbidden", 403, {"error": {"code": "forbidden"}}),
+        ("not-found", 404, {"error": {"code": "not_found"}}),
+        ("conflict", 409, {"error": {"code": "idempotency_conflict"}}),
+        ("unprocessable", 422, {"error": {"code": "validation_error"}}),
+    ],
+)
+def test_relays_own_json_refusal_stays_permanent(relay_settings, label, status, document):
+    transport = FakeRelay()
+    transport.next_response = FakeResponse(status, document)
+
+    delivery, _client = _send_through(transport, f"welcome:{label}")
+
+    assert delivery.state == EmailDelivery.State.DEAD
+    assert delivery.reason_code == "relay_http_error"
+    assert delivery.job.status == JobIntent.Status.DEAD
+    assert delivery.job.last_error == "relay_mail_rejected"
+    assert len(transport.calls) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_edge_block_that_never_lifts_ends_dead_after_the_last_attempt(relay_settings):
+    from django.utils import timezone
+
+    from community_base.jobs.runner import run_intent
+
+    transport = FakeRelay(403)
+    transport.next_response = FakeResponse(403, EDGE_BLOCK_PAGE)
+    delivery, client = _send_through(transport, "welcome:edge-forever")
+    job = delivery.job
+    assert job.status == JobIntent.Status.FAILED
+
+    with patch("community_base.mail.backends.relay.configured_client", return_value=client):
+        for _attempt in range(job.max_attempts + 2):
+            transport.next_response = FakeResponse(403, EDGE_BLOCK_PAGE)
+            JobIntent.objects.filter(pk=job.pk).update(available_at=timezone.now())
+            run_intent(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == JobIntent.Status.DEAD
+    assert job.attempts == job.max_attempts
+    sends = [call for call in transport.calls if call.url.endswith("/api/transactional/send")]
+    assert len(sends) == job.max_attempts
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_edge_block_that_lifts_delivers_on_the_next_attempt(relay_settings):
+    from django.utils import timezone
+
+    from community_base.jobs.runner import run_intent
+
+    transport = FakeRelay()
+    transport.next_response = FakeResponse(403, EDGE_BLOCK_PAGE)
+    delivery, client = _send_through(transport, "welcome:edge-lifts")
+    assert delivery.state == EmailDelivery.State.RETRYABLE
+
+    JobIntent.objects.filter(pk=delivery.job.pk).update(available_at=timezone.now())
+    with patch("community_base.mail.backends.relay.configured_client", return_value=client):
+        assert run_intent(delivery.job.pk) == "succeeded"
+
+    delivery.refresh_from_db()
+    assert delivery.state == EmailDelivery.State.PROVIDER_ACCEPTED
+    assert delivery.reason_code == ""
+    assert len(transport.messages) == 1
+
+
+def _held_message(status, key):
+    """Relay's answer for a key it already holds, as its send endpoint writes it."""
+    return FakeResponse(
+        200,
+        {
+            "message": {
+                "id": 4711,
+                "email": "person@example.com",
+                "status": status,
+                "template_key": "welcome",
+                "idempotency_key": key,
+            },
+            "idempotent_replay": True,
+            "enqueued": False,
+        },
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("status", "state", "reason_code", "job_status"),
+    [
+        ("queued", "provider_accepted", "", "succeeded"),
+        ("sending", "provider_accepted", "", "succeeded"),
+        ("sent", "provider_accepted", "", "succeeded"),
+        ("duplicate_blocked", "provider_accepted", "duplicate_blocked", "succeeded"),
+        ("skipped", "suppressed", "relay_suppressed", "succeeded"),
+        ("bounced", "hard_bounced", "hard_bounce", "succeeded"),
+        ("complained", "complained", "complaint", "succeeded"),
+        ("failed", "dead", "send_failed", "dead"),
+    ],
+)
+def test_every_relay_message_status_settles_the_delivery(
+    relay_settings, status, state, reason_code, job_status
+):
+    key = f"welcome:held-{status}"
+    transport = FakeRelay()
+    transport.next_response = _held_message(status, key)
+
+    delivery, _client = _send_through(transport, key)
+
+    assert delivery.state == state
+    assert delivery.reason_code == reason_code
+    assert delivery.external_message_id == "4711"
+    assert delivery.job.status == job_status
+
+
+def test_the_send_vocabulary_is_relays_transactional_message_status():
+    from community_base.mail.relay import MESSAGE_STATUSES, RELAY_MESSAGE_STATUSES
+
+    # DataTalksClub/relay mailing.models.TransactionalMessageStatus.
+    assert RELAY_MESSAGE_STATUSES == {
+        "queued",
+        "sending",
+        "sent",
+        "failed",
+        "skipped",
+        "bounced",
+        "complained",
+        "duplicate_blocked",
+    }
+    assert RELAY_MESSAGE_STATUSES <= MESSAGE_STATUSES
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_status_relay_does_not_have_is_still_malformed(relay_settings):
+    key = "welcome:held-unknown"
+    transport = FakeRelay()
+    transport.next_response = _held_message("teleported", key)
+
+    delivery, _client = _send_through(transport, key)
+
+    assert delivery.state == EmailDelivery.State.DEAD
+    assert delivery.reason_code == "malformed_send_response"
+
+
+@pytest.mark.django_db
+def test_the_recorder_runs_for_a_sent_replay_and_not_for_a_suppressed_one(relay_settings, settings):
+    recorded = []
+    settings.COMMUNITY_BASE["MAIL_SEND_RECORDER"] = lambda delivery, rendered, result: (
+        recorded.append(result.status)
+    )
+    for status in ("sent", "skipped"):
+        client, transport = _client_with_published_template()
+        key = f"welcome:recorded-{status}"
+        delivery = EmailDelivery.objects.create(
+            idempotency_key=key,
+            purpose="welcome",
+            template_key="welcome",
+            template_version=1,
+            recipient_email="person@example.com",
+            context_hash="0" * 64,
+        )
+        answers = iter([None, _held_message(status, key)])
+        original = transport.request
+
+        def request(method, url, *, _answers=answers, _original=original, _fake=transport, **kw):
+            _fake.next_response = next(_answers)
+            return _original(method, url, **kw)
+
+        transport.request = request
+        with patch("community_base.mail.backends.relay.configured_client", return_value=client):
+            relay_backend.deliver(delivery, {"name": "Ada"})
+
+    assert recorded == ["sent"]

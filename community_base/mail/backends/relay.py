@@ -45,6 +45,21 @@ class RelayRenderedEmail:
         return self.text_body
 
 
+# A send answers with the status of the message Relay holds, and for a key it
+# already holds that is wherever the earlier request got to. These are the
+# statuses that end a delivery without a mail in flight; the reason codes are
+# the ones Relay's own reconciliation feed reports for them.
+_SETTLED_STATUSES = {
+    "skipped": (EmailDelivery.State.SUPPRESSED, "relay_suppressed"),
+    "suppressed": (EmailDelivery.State.SUPPRESSED, "relay_suppressed"),
+    "bounced": (EmailDelivery.State.HARD_BOUNCED, "hard_bounce"),
+    "hard_bounced": (EmailDelivery.State.HARD_BOUNCED, "hard_bounce"),
+    "complained": (EmailDelivery.State.COMPLAINED, "complaint"),
+    "failed": (EmailDelivery.State.DEAD, "send_failed"),
+    "dead": (EmailDelivery.State.DEAD, "send_failed"),
+}
+
+
 def deliver(delivery: EmailDelivery, context) -> None:
     client = configured_client()
     recorder = configured_callable("MAIL_SEND_RECORDER")
@@ -65,14 +80,34 @@ def deliver(delivery: EmailDelivery, context) -> None:
             raise RetryableJobError("relay_mail_unavailable") from error
         _update(delivery, EmailDelivery.State.DEAD, error.code)
         raise PermanentJobError("relay_mail_rejected") from error
+    settled = _SETTLED_STATUSES.get(result.status)
+    if settled is not None:
+        # Relay holds the message and has already finished with it without
+        # the mail being in flight: nothing is left to send or to record.
+        state, reason_code = settled
+        EmailDelivery.objects.filter(pk=delivery.pk).update(
+            state=state,
+            reason_code=reason_code,
+            external_message_id=result.message_id,
+        )
+        delivery.state = state
+        delivery.reason_code = reason_code
+        delivery.external_message_id = result.message_id
+        if state == EmailDelivery.State.DEAD:
+            raise PermanentJobError("relay_mail_rejected")
+        return
+    # Every other status means Relay holds the message and sends it, or has
+    # sent it. `duplicate_blocked` is Relay declining a second copy of content
+    # the same address already received, so the person has the mail.
+    reason_code = "duplicate_blocked" if result.status == "duplicate_blocked" else ""
     with transaction.atomic():
         EmailDelivery.objects.filter(pk=delivery.pk).update(
             state=EmailDelivery.State.PROVIDER_ACCEPTED,
-            reason_code="",
+            reason_code=reason_code,
             external_message_id=result.message_id,
         )
         delivery.state = EmailDelivery.State.PROVIDER_ACCEPTED
-        delivery.reason_code = ""
+        delivery.reason_code = reason_code
         delivery.external_message_id = result.message_id
         if recorder is not None:
             recorder(delivery, rendered, result)

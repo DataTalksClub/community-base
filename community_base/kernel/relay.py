@@ -144,12 +144,21 @@ class RelayClientBase:
                 classified = error_response(status, document)
                 if classified is not None:
                     raise classified
-            retryable = status in RETRYABLE_HTTP_STATUSES or (
-                isinstance(status, int) and status >= 500
+            # Relay answers every request it handles, a refusal included, with
+            # a JSON object. Anything else was written by something in front of
+            # it: a WAF block or rate-limit page, a gateway error. That says
+            # nothing about the request itself, so it is tried again instead of
+            # being taken as Relay's refusal.
+            retryable = (
+                document is None
+                or status in RETRYABLE_HTTP_STATUSES
+                or (isinstance(status, int) and status >= 500)
             )
             raise self.error_class("relay_http_error", retryable=retryable, status=status)
         if document is None:
-            raise self.error_class("malformed_relay_response")
+            # A success status without Relay's JSON (a WAF challenge page is
+            # served as 202) is not Relay's answer either.
+            raise self.error_class("malformed_relay_response", retryable=True)
         return document
 
 

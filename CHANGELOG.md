@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.60
+
+- Relay client: an answer that is not a JSON object is no longer taken as Relay's refusal. An
+  error status with an HTML or empty body (a WAF block or rate-limit page, a gateway error) and a
+  success status without JSON are `retryable`, so `cb_mail.deliver` retries them with the job
+  backoff up to `max_attempts` instead of marking the delivery `dead` on the first one. A JSON
+  error from Relay (a `validation_error`, any 4xx with a body) stays permanent; 408, 425, 429 and
+  5xx stay retryable.
+- Relay mail: a send accepts Relay's own message statuses (`queued`, `sending`, `sent`, `failed`,
+  `skipped`, `bounced`, `complained`, `duplicate_blocked`), which a replay of an already held key
+  answers with. `sent`, `sending` and `duplicate_blocked` settle the delivery as
+  `provider_accepted`, `skipped` as `suppressed`, `bounced` as `hard_bounced`, `complained` as
+  `complained` and `failed` as `dead` with reason `send_failed`. They used to end as
+  `dead / malformed_send_response` although Relay had sent the mail.
+
 ## 0.5.59
 
 - `cb_mail.deliver` jobs created by `community_base.mail.send` now use `max_attempts=12`

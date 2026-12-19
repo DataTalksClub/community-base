@@ -43,9 +43,27 @@ BATCH_TIMEOUT_SECONDS = 60
 # Relay answers the message list oldest first, caps one answer at this many
 # rows and offers no cursor. `since` is the `updated_at` of the last row read.
 MESSAGES_PAGE_LIMIT = 1000
-MESSAGE_STATUSES = frozenset(
+# What Relay holds a message as. A send answers with the message's own status
+# (Relay `TransactionalMessageStatus`), and a replay of a key Relay already
+# holds answers with wherever that message has got to, so every one of them is
+# a well-formed answer. The message list uses the reconciliation vocabulary
+# (`retrying`, `delivered`, `suppressed`), and the rest are this package's own
+# delivery states, which a Relay build may answer with as well.
+RELAY_MESSAGE_STATUSES = frozenset(
     {
         "queued",
+        "sending",
+        "sent",
+        "failed",
+        "skipped",
+        "bounced",
+        "complained",
+        "duplicate_blocked",
+    }
+)
+MESSAGE_STATUSES = RELAY_MESSAGE_STATUSES | frozenset(
+    {
+        "retrying",
         "provider_accepted",
         "delivered",
         "retryable",
@@ -53,7 +71,6 @@ MESSAGE_STATUSES = frozenset(
         "suppressed",
         "dead",
         "hard_bounced",
-        "complained",
     }
 )
 
