@@ -111,7 +111,7 @@ Provider acceptance and recipient-server delivery are separate states.
 ## Studio unit-start announcements
 
 The shared capability is one Studio interface, installed by both the
-DataTalks.Club and AI Shipping Labs platforms. An operator writes or selects a
+DataTalks.Club and AI Shipping Labs platforms. An operator pastes the finished
 message, selects a cohort and a timed unit, previews the configured
 destinations and arms the binding. A unit can be a module or any other
 platform entity with an authoritative start timestamp. The platform linked to
@@ -121,7 +121,11 @@ DTC is the source for DTC courses, including the Data Engineering Zoomcamp
 through their site adapter. There is no separate calendar or required plan
 document.
 
-One binding releases the same approved body to the configured destinations.
+The platform stores one finished text body per binding. Studio presents one
+body editor and accepts optional per-channel formatting variants when the
+content team supplies them. The dispatcher sends the saved body to each
+configured destination at the bound time, using a saved channel variant
+where supplied. Relay receives the finished email copy as a body.
 Slack posts to the configured course channel in its workspace. Telegram posts
 to the configured group or announcement channel. An absent destination is
 silently skipped. A configured destination that rejects a send reports its
@@ -165,25 +169,28 @@ on both sites.
 
 | Element | Verified in current source | Build and owner | Rough effort |
 | --- | --- | --- | --- |
-| Studio binding on both sites | DTC Studio already has course destinations, cohort-wide fan-out compose, preview, approval and scheduling. Its template flow can attach a row to a module. ASL Studio already authors and publishes cohort announcements, with an email-on-first-publish job. | Shared Studio adds one timed-unit picker and binding editor with preview, arm, edit, cancel and readback. DTC adapts its existing launch workflow. ASL adapts its cohort and course announcement UI. | 2–3 days |
+| Studio binding on both sites | DTC Studio already has course destinations, cohort-wide fan-out compose, preview, approval and scheduling. Its template flow can attach a row to a module. ASL Studio already authors and publishes cohort announcements, with an email-on-first-publish job. | Shared Studio adds a timed-unit picker and a binding editor for finished text and optional channel variants, with preview, arm, edit, cancel and readback. DTC adapts its existing launch workflow. ASL adapts its cohort and course announcement UI. | 2–3 days |
 | Unit-start trigger | DTC timing entities own `starts_at`, and the existing job is durably scheduled and revision-fenced. DTC's generic fan-out composer currently targets the cohort, while its template flow proposes dates for module-bound rows. ASL has cohort dates and curriculum drip offsets, but no announcement trigger for a timed unit. | DTC exposes supported timing owners to the shared binding. ASL exposes existing authoritative starts and adds a timestamp on cohort-specific unit placements where only offsets or dates exist. Both rearm the same binding on a start change. | 1–2 days |
 | Relay cohort audience email | The shared package has durable Relay send and batch mail primitives. DTC submits a Relay course campaign using site enrollments. ASL's existing worker also derives recipients from cohort enrollments. | Each platform maps a cohort to its specific Relay audience and delivers to that audience's subscribed and eligible members. Neither existing application path proves that exact cohort-subscription targeting. | 1–2 days |
 | Deadline-reminder email targeting | Both platforms store homework submissions by learner and homework. ASL already resolves submitters for announcements aimed at people who submitted. | Add the shared reminder type and action selector. The platform supplies an authoritative per-learner completion query; email subtracts completed learners from the subscribed cohort audience at send time. Telegram and Slack always use the whole destination. | 1–2 days |
 | Slack | Shared Slack code handles membership, without a channel-post sender. DTC fan-out already calls Dapier `slack.post`. ASL has a Slack announcement sender for its workspace, separate from course announcement dispatch. | Reuse the two Slack adapters behind the shared binding. Route by the course's workspace connection and channel ID. Remove DTC's current requirement that a fan-out has Slack configured. | 0.5–1 day |
 | Telegram | DTC course transport calls the Telegram Bot API and records its acknowledgement. Shared mail code and ASL course announcements have no Telegram sender. | Adapt the existing course transport for both sites. Store the destination reference on the course; keep bot credentials in the platform's credential configuration. | 0.5–1 day |
-| Platform course configuration | DTC `AnnouncementAssignment` has one Slack channel ID and an optional Telegram destination key. Its email selection is implicit. ASL cohort announcement configuration does not own the combined routing. | Add shared course-level routing fields for Slack workspace and channel and Telegram destination, plus the platform's cohort-to-Relay-audience association. Save the copy and action binding beside the platform unit. | 1 day |
+| Platform course configuration | DTC `AnnouncementAssignment` has one Slack channel ID and an optional Telegram destination key. Its email selection is implicit. ASL cohort announcement configuration does not own the combined routing. | Add shared course-level routing fields for Slack workspace and channel and Telegram destination, plus the platform's cohort-to-Relay-audience association. Store the finished body and supplied variants on the binding beside the platform unit or reminder action. | 1 day |
 | Telegram-to-Slack duplication | The live Dapier `telegram-crosspost` workflow was verified enabled and includes a Data Engineering Zoomcamp chat-to-Slack branch. The workflow can be turned off as a whole, which would disable other courses too. Its route branches are matched by chat ID. | At pilot cutover, inspect the live routing and disable or exclude only the matching Telegram-to-Slack route before enabling direct Slack for that course. If manual Telegram posts must keep forwarding, exclude only unified posts using a durable Telegram message-ID or origin marker contract and test the race before enabling both paths. | 0.5 day for a course-specific cutover, 1–2 days for selective forwarding |
 
 Estimates are overlapping engineering slices, excluding content preparation,
-credentials, provider approvals and rollout. A channel can be configured
+credentials, provider approvals and rollout. The content work resolves all
+placeholders before the copy reaches Studio, so the build covers editing,
+storing and dispatching finished text. A channel can be configured
 for one course and absent on another. Missing optional routing must not
 block authoring or publishing. Existing DTC course transport defaults to
 simulation, so live bot and audience configuration is a rollout check.
 
-Mira supplies the announcement and reminder copy. Platform operators choose
-the cohort, timed unit or reminder action and channel destinations, and
-verify the start or deadline, audience membership and sending permissions.
-There is no separate weekly plan artifact to maintain.
+Mira supplies the finished announcement and reminder copy and any channel
+variants. Her detailed template with placeholders is a scaffold for preparing
+that copy on the content side. Platform operators paste the finished text,
+choose the cohort, timed unit or reminder action and channel destinations,
+and verify the start or deadline, audience membership and sending permissions.
 
 Data Engineering Zoomcamp 2027 remains the candidate pilot, followed by
 other Zoomcamps and cohort Buildcamps. This assessment does not enable any
