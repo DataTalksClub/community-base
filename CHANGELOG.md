@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.63
+
+- Add reusable stage-completion milestones and progress- or reply-driven inactivity nudges.
+
 ## 0.5.62
 
 - Preserve the Relay client contract for delivery objects without sequence metadata.

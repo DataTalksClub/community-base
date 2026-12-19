@@ -26,6 +26,7 @@ class Step:
     category: str
     context: dict = field(default_factory=dict)
     sender: str = ""
+    reply_to: str = ""
 
 
 @transaction.atomic
@@ -47,6 +48,7 @@ def enroll(*, user, key: str, started_at: datetime, steps: Sequence[Step]) -> Se
                 category=step.category,
                 context=step.context,
                 sender=step.sender,
+                reply_to=step.reply_to,
             )
             for day, step in enumerate(steps, 1)
         )
@@ -79,25 +81,25 @@ def _dispatch_one(pk, now: datetime) -> bool:
     if enrollment is None:
         return False
 
-    user = enrollment.user
-    eligibility = _eligibility(enrollment.key, user)
-    suppressed = enrollment.steps.filter(
-        delivery__state__in=(
-            EmailDelivery.State.SUPPRESSED,
-            EmailDelivery.State.HARD_BOUNCED,
-            EmailDelivery.State.COMPLAINED,
-        )
-    ).exists()
-    if eligibility is Eligibility.STOP or suppressed:
-        stop(user_id=user.pk, key=enrollment.key)
+    decision = enrollment_eligibility(enrollment)
+    if decision is Eligibility.STOP:
         return False
-    if eligibility is Eligibility.WAIT:
+    if decision is Eligibility.WAIT:
         enrollment.next_at = now + timedelta(minutes=5)
         enrollment.save(update_fields=["next_at"])
         return False
 
-    remaining = enrollment.steps.filter(delivery__isnull=True)
-    step = remaining.first()
+    remaining = enrollment.steps.filter(trigger=SequenceStep.Trigger.DAY, delivery__isnull=True)
+    accepted = queue_step(remaining.first(), enrollment.user)
+    if accepted:
+        enrollment.next_at = now + timedelta(days=1) if remaining.exists() else None
+        enrollment.save(update_fields=["next_at"])
+    return accepted
+
+
+def queue_step(step: SequenceStep, user) -> bool:
+    """Link one delivery while the caller holds the enrollment lock."""
+    suffix = step.day if step.trigger == SequenceStep.Trigger.DAY else step.event_key
     step.delivery = send(
         purpose=step.purpose,
         template_key=step.template_key,
@@ -107,32 +109,56 @@ def _dispatch_one(pk, now: datetime) -> bool:
         sender=step.sender,
         user=user,
         related=step,
-        idempotency_key=f"sequence:{enrollment.pk}:{step.day}",
+        extra={"reply_to": step.reply_to} if step.reply_to else None,
+        idempotency_key=f"sequence:{step.enrollment_id}:{suffix}",
     )
     step.save(update_fields=["delivery"])
     if step.delivery.state == EmailDelivery.State.SUPPRESSED:
-        stop(user_id=user.pk, key=enrollment.key)
+        stop(user_id=user.pk, key=step.enrollment.key)
         return False
-
-    enrollment.next_at = now + timedelta(days=1) if remaining.exists() else None
-    enrollment.save(update_fields=["next_at"])
     return True
 
 
-def delivery_allowed(delivery: EmailDelivery) -> bool:
-    """Recheck sequence eligibility immediately before the mail worker hands off to Relay."""
-    enrollment = (
-        SequenceEnrollment.objects.filter(steps__delivery=delivery).select_related("user").first()
+def enrollment_eligibility(enrollment: SequenceEnrollment) -> Eligibility:
+    if enrollment.stopped_at is not None:
+        return Eligibility.STOP
+    user = enrollment.user
+    decision = _eligibility(enrollment.key, user)
+    suppressed = (
+        enrollment.steps.filter(
+            delivery__state__in=(
+                EmailDelivery.State.SUPPRESSED,
+                EmailDelivery.State.HARD_BOUNCED,
+                EmailDelivery.State.COMPLAINED,
+            ),
+        )
+        .exclude(delivery__reason_code="sequence_ineligible")
+        .exists()
     )
-    if enrollment is None or enrollment.stopped_at is not None:
+    if decision is Eligibility.STOP or suppressed:
+        stop(user_id=user.pk, key=enrollment.key)
+        return Eligibility.STOP
+    return decision
+
+
+def delivery_allowed(delivery: EmailDelivery) -> bool:
+    """Recheck sequence eligibility and invalidate obsolete nudges before transport."""
+    step = SequenceStep.objects.filter(delivery=delivery).select_related("enrollment__user").first()
+    if step is None:
+        return False
+    enrollment = step.enrollment
+    if enrollment.stopped_at is not None:
         return False
     user = enrollment.user
     if (
         user.email != delivery.recipient_email
+        or user.pk != delivery.recipient_user_id
         or _eligibility(enrollment.key, user) is not Eligibility.READY
     ):
         stop(user_id=user.pk, key=enrollment.key)
         return False
+    if step.activity_revision is not None:
+        return enrollment.pace.revision == step.activity_revision
     return True
 
 

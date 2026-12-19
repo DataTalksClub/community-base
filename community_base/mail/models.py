@@ -276,7 +276,16 @@ class SequenceStep(models.Model):
     enrollment = models.ForeignKey(
         SequenceEnrollment, on_delete=models.CASCADE, related_name="steps"
     )
-    day = models.PositiveSmallIntegerField()
+
+    class Trigger(models.TextChoices):
+        DAY = "day", "Enrollment day"
+        ACTIVITY = "activity", "Inactivity or stage completion"
+
+    trigger = models.CharField(max_length=8, choices=Trigger.choices, default=Trigger.DAY)
+    day = models.PositiveSmallIntegerField(null=True)
+    event_key = models.CharField(max_length=64, blank=True)
+    activity_revision = models.PositiveIntegerField(null=True)
+    reply_to = models.EmailField(blank=True)
     scheduled_at = models.DateTimeField()
     purpose = models.CharField(max_length=128)
     template_key = models.CharField(max_length=128)
@@ -288,10 +297,47 @@ class SequenceStep(models.Model):
     )
 
     class Meta:
-        ordering = ("day",)
+        ordering = ("day", "pk")
         constraints = [
-            models.UniqueConstraint(fields=("enrollment", "day"), name="cb_mail_sequence_step_once")
+            models.UniqueConstraint(
+                fields=("enrollment", "day"), name="cb_mail_sequence_step_once"
+            ),
+            models.UniqueConstraint(
+                fields=("enrollment", "event_key"),
+                condition=~models.Q(event_key=""),
+                name="cb_mail_sequence_event_once",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(trigger="day", day__isnull=False, event_key="")
+                    | (models.Q(trigger="activity", day__isnull=True) & ~models.Q(event_key=""))
+                ),
+                name="cb_mail_sequence_trigger_shape",
+            ),
         ]
 
     def __str__(self) -> str:
-        return f"{self.enrollment_id}:day-{self.day}"
+        key = self.event_key or f"day-{self.day}"
+        return f"{self.enrollment_id}:{key}"
+
+
+class SequencePace(models.Model):
+    """Stall evaluation state for the current stage of a sequence run."""
+
+    enrollment = models.OneToOneField(
+        SequenceEnrollment, primary_key=True, on_delete=models.CASCADE, related_name="pace"
+    )
+    stages = models.JSONField()
+    nudge_one = models.JSONField()
+    nudge_two = models.JSONField()
+    stage_index = models.PositiveIntegerField(default=0)
+    stage_started_at = models.DateTimeField()
+    last_progress_at = models.DateTimeField(null=True)
+    last_reply_at = models.DateTimeField(null=True)
+    nudge_one_at = models.DateTimeField(null=True)
+    next_check_at = models.DateTimeField(null=True, db_index=True)
+    revision = models.PositiveIntegerField(default=0)
+    suppressed = models.BooleanField(default=False)
+
+    def __str__(self) -> str:
+        return f"{self.enrollment_id}:stage-{self.stage_index}"

@@ -143,3 +143,15 @@ def _check_payload(payload: JobPayload):
     ):
         raise PermanentJobError("invalid_service_announcement_payload")
     return announcement_id, check, part, since
+
+
+@register_handler("cb_mail.evaluate_sequence_stalls")
+def evaluate_sequence_stalls(context: JobContext, payload: JobPayload) -> None:
+    del context
+    key = payload.get("sequence_key")
+    if not isinstance(key, str) or not key or len(key) > 100:
+        raise PermanentJobError("invalid_sequence_stall_payload")
+
+    from community_base.mail.sequence_activity import evaluate_stalls
+
+    evaluate_stalls(key)
