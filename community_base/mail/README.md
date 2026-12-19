@@ -229,3 +229,27 @@ The DTC link-bridge contract tests were adapted for the package settings and URL
 Site-owned exclusions are the legacy-path inventory, site branding, site response middleware,
 Gunicorn access-log class and observability backend wiring; the package tests retain the route,
 forwarding, outage, redirect, token-confidentiality and durable replay behavior.
+
+## Enrollment-relative email sequences
+
+Call `sequences.enroll(user=..., key=..., started_at=..., steps=...)` from the
+site's enrollment transaction. Supply one `Step` per day, starting on day one
+at enrollment. The package snapshots each step and deduplicates by user and
+sequence key. Use a new key for a distinct run.
+
+Configure `COMMUNITY_BASE["MAIL_SEQUENCE_ELIGIBILITY"]` with a site callable
+that receives `key` and `user`. Return `Eligibility.READY` only for an active
+member with a currently confirmed, subscribed mailbox. Return `WAIT` for
+a pending confirmation and `STOP` for an unsubscribe. Call
+`sequences.stop(user_id=..., key=...)` on opt-out so a subsequent resubscribe
+does not silently restart the run. The mail worker rechecks eligibility and
+the recipient address before passing a sequence delivery to Relay.
+Relay applies the step category as a consent scope using `RELAY_AUDIENCE` and
+`RELAY_CLIENT`. Supply `unsubscribe_url` via the delivery context resolver
+for a body link and one-click headers.
+
+Run `sequences.dispatch_due(key)` from a recurring site job. It queues
+`cb_mail.deliver` through the usual durable mail interface. A delayed or
+unconfirmed run waits and spaces its remaining steps by a day. Inspect
+`enrollment.steps` for the original schedule and each linked delivery's
+current state, and `enrollment.next_at` for the next scheduler attempt.

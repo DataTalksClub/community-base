@@ -9,7 +9,7 @@ from django.db import transaction
 from community_base.jobs.models import JobIntent
 from community_base.jobs.runner import RetryableJobError
 from community_base.mail.backends import relay as relay_backend
-from community_base.mail.models import EmailDelivery
+from community_base.mail.models import EmailDelivery, SequenceStep
 from community_base.mail.relay import RelayMailClient, RelayMailError
 from community_base.mail.service import send
 from community_base.testing import FakeRelay, FakeResponse
@@ -460,3 +460,31 @@ def test_the_recorder_runs_for_a_sent_replay_and_not_for_a_suppressed_one(relay_
             relay_backend.deliver(delivery, {"name": "Ada"})
 
     assert recorded == ["sent"]
+
+
+def test_sequence_send_supplies_relay_consent_scope_and_unsubscribe_headers(settings):
+    settings.COMMUNITY_BASE = {
+        **settings.COMMUNITY_BASE,
+        "RELAY_AUDIENCE": "site",
+        "RELAY_CLIENT": "site-mail",
+    }
+    transport = FakeRelay()
+    client = RelayMailClient("https://relay.example.com", "relay-test-key", transport=transport)
+    delivery = EmailDelivery(
+        idempotency_key="sequence:1:1",
+        template_key="campaign-broadcast",
+        recipient_email="person@example.com",
+        category="newsletter",
+        related_object_type=SequenceStep._meta.label_lower,
+    )
+    url = "https://site.example.com/unsubscribe/test"
+    client.send(delivery, context={"unsubscribe_url": url})
+
+    payload = transport.calls[0][2]["json"]
+    assert payload["category_tag"] == "newsletter"
+    assert payload["audience"] == "site"
+    assert payload["client"] == "site-mail"
+    assert payload["headers"] == {
+        "List-Unsubscribe": f"<{url}>",
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    }

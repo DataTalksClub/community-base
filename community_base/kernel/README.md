@@ -111,6 +111,7 @@ DTC side, how to keep that allowance if it still needs it.
 | `MAIL_BACKEND` | `str` | `"memory"` |
 | `MAIL_CONTEXT_RESOLVER` | dotted path, callable or `None` | `"community_base.accounts.mail_context.resolve_delivery_context"` |
 | `MAIL_PREFERENCE_RESOLVER` | dotted path or callable | `"community_base.accounts.preferences.resolve_mail_preference"` |
+| `MAIL_SEQUENCE_ELIGIBILITY` | dotted path, callable or `None` | `None` |
 | `MAIL_SEND_RECORDER` | dotted path, callable or `None` | `None` |
 | `MAIL_TEMPLATE_DIR` | path or `None` | `None` |
 | `MAIL_TEMPLATE_OVERRIDE_LOADER` | dotted path, callable or `None` | `None` |

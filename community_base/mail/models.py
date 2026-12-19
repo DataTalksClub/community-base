@@ -249,3 +249,49 @@ class ServiceAnnouncementRecipient(models.Model):
 
     def __str__(self) -> str:
         return f"{self.announcement_id}:{self.status}"
+
+
+class SequenceEnrollment(models.Model):
+    """One run of a named email sequence for a member."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    key = models.SlugField(max_length=100)
+    started_at = models.DateTimeField()
+    next_at = models.DateTimeField(null=True)
+    stopped_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("user", "key"), name="cb_mail_sequence_once")
+        ]
+        indexes = [models.Index(fields=("key", "next_at"), name="cb_mail_sequence_due")]
+
+    def __str__(self) -> str:
+        return f"{self.key}:{self.pk}"
+
+
+class SequenceStep(models.Model):
+    """A scheduled step whose linked durable delivery owns its send state."""
+
+    enrollment = models.ForeignKey(
+        SequenceEnrollment, on_delete=models.CASCADE, related_name="steps"
+    )
+    day = models.PositiveSmallIntegerField()
+    scheduled_at = models.DateTimeField()
+    purpose = models.CharField(max_length=128)
+    template_key = models.CharField(max_length=128)
+    category = models.CharField(max_length=64)
+    sender = models.CharField(max_length=128, blank=True)
+    context = models.JSONField(default=dict)
+    delivery = models.OneToOneField(
+        EmailDelivery, null=True, on_delete=models.PROTECT, related_name="sequence_step"
+    )
+
+    class Meta:
+        ordering = ("day",)
+        constraints = [
+            models.UniqueConstraint(fields=("enrollment", "day"), name="cb_mail_sequence_step_once")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.enrollment_id}:day-{self.day}"

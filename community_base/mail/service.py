@@ -13,7 +13,7 @@ from community_base.jobs.dispatch import DispatchConflict, dispatch_after_commit
 from community_base.kernel.conf import get
 from community_base.kernel.hooks import resolve
 from community_base.mail.idempotency import IDEMPOTENCY_PATTERN
-from community_base.mail.models import EmailDelivery
+from community_base.mail.models import EmailDelivery, SequenceStep
 
 # A Relay outage of several minutes (e.g. a CDN/WAF 403) must not kill deliveries: 12 attempts
 # with the job runner's exponential backoff (5s, 10s, ... capped at 1h) span well over 15 minutes.
@@ -41,6 +41,7 @@ def send(
     *,
     using: str = DEFAULT_DB_ALIAS,
     enqueue: bool = True,
+    template_key: str | None = None,
 ) -> EmailDelivery:
     """Record one durable logical delivery inside the caller's transaction.
 
@@ -51,6 +52,8 @@ def send(
     if not connections[using].in_atomic_block:
         raise MailError("durable mail requires an active transaction")
     _validate_identifier("purpose", purpose, 128)
+    template_key = purpose if template_key is None else template_key
+    _validate_identifier("template_key", template_key, 128)
     if not isinstance(to, str) or not to or len(to) > 254 or "@" not in to:
         raise MailError("invalid recipient")
     if not isinstance(context, Mapping):
@@ -65,7 +68,7 @@ def send(
     immutable = {
         "purpose": purpose,
         "category": category_value,
-        "template_key": purpose,
+        "template_key": template_key,
         "recipient_email": to,
         "recipient_user_id": getattr(user, "pk", None),
         "context_hash": context_hash,
@@ -80,7 +83,7 @@ def send(
             raise MailConflict("idempotency key conflicts with an existing mail delivery")
         return existing
 
-    immutable["template_version"] = _template_version(purpose)
+    immutable["template_version"] = _template_version(template_key)
     resolver = get("MAIL_PREFERENCE_RESOLVER")
     resolver = resolve(resolver) if isinstance(resolver, str) else resolver
     decision = resolver(
@@ -121,9 +124,12 @@ def resend(
     using: str = DEFAULT_DB_ALIAS,
 ) -> EmailDelivery:
     """Create a new audited logical delivery related to an earlier one."""
+    if original.related_object_type == SequenceStep._meta.label_lower:
+        raise MailError("sequence steps cannot be resent as standalone deliveries")
 
     return send(
         purpose=original.purpose,
+        template_key=original.template_key,
         to=original.recipient_email,
         context=original.context_data,
         idempotency_key=f"resend:{original.id}:{uuid.uuid4()}",

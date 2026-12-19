@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from django.core.exceptions import ValidationError
-from django.core.validators import validate_email
+from django.core.validators import URLValidator, validate_email
 
 from community_base.kernel.conf import get
 from community_base.kernel.context import is_safe_external_context_id
@@ -32,6 +32,7 @@ from community_base.kernel.relay import (
     _json_object as _json_object,
 )
 from community_base.mail.idempotency import IDEMPOTENCY_PATTERN
+from community_base.mail.models import SequenceStep
 from community_base.mail.relay_options import recipient_options
 from community_base.mail.template_keys import TEMPLATE_KEY_PATTERN as TEMPLATE_KEY_PATTERN
 
@@ -163,6 +164,8 @@ class RelayMailClient(RelayClientBase):
         }
         if delivery.category:
             payload["category"] = delivery.category
+        if delivery.related_object_type == SequenceStep._meta.label_lower:
+            payload.update(_sequence_options(delivery.category, payload["context"]))
         if delivery.sender_id:
             # Relay's existing API calls the approved sender identifier `from_email`.
             payload["from_email"] = delivery.sender_id
@@ -561,3 +564,22 @@ def _version(value) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise RelayMailError("malformed_templates_response")
     return value
+
+
+def _sequence_options(category: str, context: Mapping[str, Any]) -> dict[str, Any]:
+    audience = get("RELAY_AUDIENCE")
+    client = get("RELAY_CLIENT")
+    if not (audience and client and category):
+        raise RelayMailError("sequence_relay_scope_missing")
+    options = {"audience": audience, "client": client, "category_tag": category}
+    unsubscribe_url = context.get("unsubscribe_url")
+    if unsubscribe_url:
+        try:
+            URLValidator(schemes=["https", "http"])(unsubscribe_url)
+        except ValidationError as error:
+            raise RelayMailError("sequence_unsubscribe_url_invalid") from error
+        options["headers"] = {
+            "List-Unsubscribe": f"<{unsubscribe_url}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+    return options

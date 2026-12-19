@@ -9,7 +9,7 @@ from community_base.jobs.runner import PermanentJobError, RetryableJobError
 from community_base.kernel.conf import get
 from community_base.kernel.hooks import resolve
 from community_base.mail.backends import get_backend
-from community_base.mail.models import EmailDelivery
+from community_base.mail.models import EmailDelivery, SequenceStep
 from community_base.mail.relay import RelayMailError
 from community_base.mail.unsubscribe import (
     UNSUBSCRIBE_REPLAY_HANDLER,
@@ -31,6 +31,16 @@ def deliver(context: JobContext, payload: JobPayload) -> None:
         delivery = EmailDelivery.objects.get(pk=delivery_id)
     except EmailDelivery.DoesNotExist as error:
         raise PermanentJobError("mail_delivery_not_found") from error
+    if delivery.related_object_type == SequenceStep._meta.label_lower:
+        from community_base.mail.sequences import delivery_allowed
+
+        if delivery.state not in {EmailDelivery.State.PENDING, EmailDelivery.State.RETRYABLE}:
+            return
+        if not delivery_allowed(delivery):
+            EmailDelivery.objects.filter(pk=delivery.pk).update(
+                state=EmailDelivery.State.SUPPRESSED, reason_code="sequence_ineligible"
+            )
+            return
     context_data = dict(delivery.context_data)
     context_resolver = get("MAIL_CONTEXT_RESOLVER")
     if context_resolver is not None:

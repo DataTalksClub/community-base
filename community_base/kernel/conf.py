@@ -106,6 +106,7 @@ DEFAULTS = {
     "MAIL_BACKEND": "memory",
     "MAIL_CONTEXT_RESOLVER": "community_base.mail.context.resolve_delivery_context",
     "MAIL_PREFERENCE_RESOLVER": "community_base.accounts.preferences.resolve_mail_preference",
+    "MAIL_SEQUENCE_ELIGIBILITY": None,
     "MAIL_SEND_RECORDER": None,
     "MAIL_TEMPLATE_DIR": None,
     "MAIL_TEMPLATE_OVERRIDE_LOADER": None,

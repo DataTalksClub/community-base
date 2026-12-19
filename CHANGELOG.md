@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.61
+
+- Add enrollment-relative email sequences with durable per-step delivery, verification and opt-out checks (AISL #2175).
+
 ## 0.5.60
 
 - Relay client: an answer that is not a JSON object is no longer taken as Relay's refusal. An
