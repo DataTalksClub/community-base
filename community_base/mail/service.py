@@ -16,6 +16,11 @@ from community_base.mail.idempotency import IDEMPOTENCY_PATTERN
 from community_base.mail.models import EmailDelivery
 
 
+# A Relay outage of several minutes (e.g. a CDN/WAF 403) must not kill deliveries: 12 attempts
+# with the job runner's exponential backoff (5s, 10s, ... capped at 1h) span well over 15 minutes.
+DELIVER_MAX_ATTEMPTS = 12
+
+
 class MailError(RuntimeError):
     pass
 
@@ -94,6 +99,7 @@ def send(
                 "cb_mail.deliver",
                 f"mail:{idempotency_key}",
                 {"delivery_id": str(delivery_id)},
+                max_attempts=DELIVER_MAX_ATTEMPTS,
                 using=using,
             )
         except DispatchConflict as error:

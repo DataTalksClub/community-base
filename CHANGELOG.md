@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.59
+
+- `cb_mail.deliver` jobs created by `community_base.mail.send` now use `max_attempts=12`
+  (was the default 5, ~75s of backoff), so transient Relay outages of 15+ minutes are retried
+  instead of marking deliveries dead.
+
 ## 0.5.58
 
 - Add `calendar_alternative` to durable mail transport options: `community_base.mail.send`

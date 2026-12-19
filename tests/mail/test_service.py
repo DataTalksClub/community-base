@@ -211,6 +211,19 @@ def test_job_payload_contains_only_the_delivery_identifier():
 
 
 @pytest.mark.django_db(transaction=True)
+def test_deliver_job_retries_for_at_least_fifteen_minutes():
+    from community_base.jobs.runner import retry_backoff
+
+    with transaction.atomic():
+        delivery = send("welcome", "person@example.com", {}, "welcome:retry-span")
+
+    job = delivery.job
+    assert job.max_attempts >= 12
+    waited = sum(retry_backoff(n).total_seconds() for n in range(1, job.max_attempts))
+    assert waited >= 15 * 60
+
+
+@pytest.mark.django_db(transaction=True)
 def test_calendar_alternative_is_stored_and_reaches_the_memory_outbox():
     calendar = {
         "content": "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n",
