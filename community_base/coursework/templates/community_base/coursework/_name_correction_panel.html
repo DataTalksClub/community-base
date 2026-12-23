@@ -1,0 +1,74 @@
+<section class="cb-name-correction" data-name-correction>
+  <h2 class="cb-section-title">Profile name and certificates</h2>
+  <p class="cb-card-meta">
+    Your profile name is used everywhere: your certificates, course leaderboards, and future certificates.
+    Updating it here reissues all of your existing certificates at their existing URLs.
+  </p>
+
+  {% if error_message %}
+    <aside class="cb-alert cb-alert-error" role="alert">
+      <p>{{ error_message }}</p>
+    </aside>
+  {% endif %}
+
+  <form method="post" action="{% url 'coursework_name_correction' %}" class="cb-form" data-name-correction-form>
+    {% csrf_token %}
+    <div class="cb-field">
+      <label for="id_profile_name">Profile name</label>
+      <input
+        id="id_profile_name"
+        name="profile_name"
+        type="text"
+        maxlength="255"
+        required
+        value="{{ form_profile_name }}"
+      >
+    </div>
+    <div class="cb-field">
+      <label>
+        <input type="checkbox" name="confirm" value="1" required>
+        Update my profile name and reissue my existing certificates
+      </label>
+    </div>
+    <p>
+      <button type="submit" class="cb-button cb-button-primary">Save name and reissue certificates</button>
+    </p>
+  </form>
+
+  {% if issued_certificates %}
+    <h3 class="cb-section-subtitle">Your issued certificates ({{ issued_certificates|length }})</h3>
+    <ul class="cb-list">
+      {% for cert in issued_certificates %}
+        <li>
+          <span>{{ cert.enrollment.cohort.course.title }} ({{ cert.enrollment.cohort.title }})</span>
+          — <a href="{{ cert.url }}" target="_blank" rel="noopener">{{ cert.url }}</a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="cb-card-meta">You do not have any issued certificates yet.</p>
+  {% endif %}
+
+  {% if failed_reissue_items %}
+    <aside class="cb-alert cb-alert-warning" role="alert" data-reissue-failures>
+      <h3>Pending or failed certificate reissues</h3>
+      <ul>
+        {% for item in failed_reissue_items %}
+          <li>
+            <strong>{{ item.certificate.enrollment.cohort.course.title }}</strong>:
+            {{ item.error|default:"Reissue failed" }}
+            <form method="post" action="{% url 'coursework_name_correction_retry' %}" style="display:inline">
+              {% csrf_token %}
+              <input type="hidden" name="item_id" value="{{ item.pk }}">
+              <button type="submit" class="cb-button cb-button-small">Retry</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="{% url 'coursework_name_correction_retry' %}">
+        {% csrf_token %}
+        <button type="submit" class="cb-button">Retry all failed reissues</button>
+      </form>
+    </aside>
+  {% endif %}
+</section>

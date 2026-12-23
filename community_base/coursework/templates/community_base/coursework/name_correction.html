@@ -1,0 +1,15 @@
+{% extends "community_base/public/base.html" %}
+{% block title %}Correct Profile Name & Reissue Certificates{% endblock %}
+{% block content %}
+<main class="cb-page cb-name-correction-page">
+  <header class="cb-page-header">
+    <h1 class="cb-page-title">Profile name &amp; certificates</h1>
+  </header>
+  {% if messages %}
+    {% for message in messages %}
+      <aside class="cb-alert" role="status"><p>{{ message }}</p></aside>
+    {% endfor %}
+  {% endif %}
+  {% include "community_base/coursework/_name_correction_panel.html" %}
+</main>
+{% endblock %}

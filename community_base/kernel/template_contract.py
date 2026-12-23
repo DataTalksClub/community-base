@@ -129,6 +129,11 @@ PUBLIC_TEMPLATES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "community_base/community/slack_access.html",
         ("content", "title"),
     ),
+    (
+        "community_base.coursework",
+        "community_base/coursework/name_correction.html",
+        ("content", "title"),
+    ),
     ("community_base.coursework", "coursework/certificate.html", ("content", "title")),
     ("community_base.coursework", "coursework/certificate_public.html", ("content", "title")),
     ("community_base.coursework", "coursework/eval.html", ("content", "title")),

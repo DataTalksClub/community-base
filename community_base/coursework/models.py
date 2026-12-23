@@ -1,5 +1,6 @@
 import math
 import statistics
+import uuid
 from enum import Enum
 
 from django.conf import settings
@@ -1290,3 +1291,101 @@ class ProjectResultsNotificationRecipient(models.Model):
 
     def __str__(self):
         return f"notification={self.notification_id} user={self.recipient_user_id}"
+
+
+class ProfileNameCorrectionAudit(models.Model):
+    """Audit record for a student's self-service profile-name correction and certificate reissue."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        COMPLETED = "completed", "Completed"
+        PARTIAL_FAILURE = "partial_failure", "Partial failure"
+        FAILED = "failed", "Failed"
+        NO_CERTIFICATES = "no_certificates", "No certificates"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="name_correction_audits",
+    )
+    old_name = models.CharField(max_length=255, blank=True, default="")
+    new_name = models.CharField(max_length=255)
+    origin = models.CharField(max_length=64, default="self_service")
+    certificates_reissued = models.JSONField(default=list, blank=True)
+    status = models.CharField(
+        max_length=32,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(
+                fields=("user", "-created_at"),
+                name="cb_name_corr_user_created_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"NameCorrection({self.user_id}: {self.old_name!r} -> "
+            f"{self.new_name!r}, {self.status})"
+        )
+
+
+class CertificateReissueItem(models.Model):
+    """Per-certificate reissue state for one correction audit; failed items are retryable."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        SUCCEEDED = "succeeded", "Succeeded"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    audit = models.ForeignKey(
+        ProfileNameCorrectionAudit,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    certificate = models.ForeignKey(
+        "cb_curriculum.Certificate",
+        on_delete=models.CASCADE,
+        related_name="reissue_items",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="certificate_reissue_items",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    error = models.TextField(blank=True, default="")
+    attempts = models.PositiveIntegerField(default=0)
+    last_attempted_at = models.DateTimeField(null=True, blank=True)
+    succeeded_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("audit", "certificate"),
+                name="cb_cert_reissue_audit_cert_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("user", "status"),
+                name="cb_cert_reissue_user_status_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"ReissueItem({self.certificate_id}, {self.status})"
