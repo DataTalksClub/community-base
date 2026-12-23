@@ -105,7 +105,7 @@ def resolve_reissue_backend(
         return DefaultCertificateReissueBackend()
     if isinstance(configured, str):
         obj = configured_callable("COURSEWORK_CERTIFICATE_REISSUE_BACKEND")
-        if callable(obj) and not hasattr(obj, "reissue_certificate"):
+        if isinstance(obj, type) or (callable(obj) and not hasattr(obj, "reissue_certificate")):
             obj = obj()
         if not hasattr(obj, "reissue_certificate"):
             raise ImproperlyConfigured(
@@ -113,7 +113,9 @@ def resolve_reissue_backend(
                 "instance or factory."
             )
         return obj
-    if callable(configured) and not hasattr(configured, "reissue_certificate"):
+    if isinstance(configured, type) or (
+        callable(configured) and not hasattr(configured, "reissue_certificate")
+    ):
         return configured()
     return configured
 

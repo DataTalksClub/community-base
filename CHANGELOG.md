@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.66
+
+- Instantiate class-based `COURSEWORK_CERTIFICATE_REISSUE_BACKEND` targets in `resolve_reissue_backend`.
+
 ## 0.5.65
 
 - Shorten `CertificateReissueItem` index name to satisfy Django `models.E034` (<= 30 characters).
