@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.65
+
+- Shorten `CertificateReissueItem` index name to satisfy Django `models.E034` (<= 30 characters).
+
 ## 0.5.64
 
 - Add self-service profile name correction and certificate reissue with audit trail and retryable failure tracking.

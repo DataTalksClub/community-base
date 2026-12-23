@@ -1383,7 +1383,7 @@ class CertificateReissueItem(models.Model):
         indexes = [
             models.Index(
                 fields=("user", "status"),
-                name="cb_cert_reissue_user_status_idx",
+                name="cb_cert_reiss_user_st_idx",
             ),
         ]
 

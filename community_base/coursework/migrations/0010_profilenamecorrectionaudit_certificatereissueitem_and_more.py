@@ -56,7 +56,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddIndex(
             model_name='certificatereissueitem',
-            index=models.Index(fields=['user', 'status'], name='cb_cert_reissue_user_status_idx'),
+            index=models.Index(fields=['user', 'status'], name='cb_cert_reiss_user_st_idx'),
         ),
         migrations.AddConstraint(
             model_name='certificatereissueitem',
