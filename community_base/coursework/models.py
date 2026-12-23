@@ -1331,8 +1331,7 @@ class ProfileNameCorrectionAudit(models.Model):
 
     def __str__(self):
         return (
-            f"NameCorrection({self.user_id}: {self.old_name!r} -> "
-            f"{self.new_name!r}, {self.status})"
+            f"NameCorrection({self.user_id}: {self.old_name!r} -> {self.new_name!r}, {self.status})"
         )
 
 

@@ -137,9 +137,7 @@ def invalidate_cloudfront_paths(
 
     dist_id = (distribution_id or "").strip()
     normalized = [
-        p if p.startswith("/") else f"/{p}"
-        for p in paths
-        if isinstance(p, str) and p.strip()
+        p if p.startswith("/") else f"/{p}" for p in paths if isinstance(p, str) and p.strip()
     ]
     if not dist_id or not normalized:
         return False
